@@ -551,6 +551,7 @@ def page_sms(request: Request):
       <a href="/agent">Agent View</a>
       <a href="/call-history">Call History</a>
       <a href="/sms" class="active">SMS</a>
+      <a href="/help">Help</a>
     </nav>
   </div>
   <div style="display:flex; align-items:center; gap:20px;">

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import connect
 from utils import (
-    get_session, home_for_role, QUEUES, STATUSES,
+    get_session, home_for_role, QUEUES, STATUSES, QUEUE_PAUSED_STATUSES,
     _update_agent_status, _set_queue_flag, _pending_toggles,
     hub, snapshot_full, ScheduleBody, QueueBody, MassBody, StatusBody,
     _fire_call
@@ -260,6 +260,24 @@ MANAGER_BODY = """
     </div>
   </div>
 
+    <div class="section">
+        <div class="section-title" style="font-size:24px; font-weight:800; margin-bottom:20px;">Status report</div>
+        <div class="sub">Time each agent spends in each status, for payroll and performance. Durations are within the selected dates.</div>
+        <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin:12px 0;">
+            <div>
+                <div class="sub">From</div>
+                <input type="date" id="status-start">
+            </div>
+            <div>
+                <div class="sub">To</div>
+                <input type="date" id="status-end">
+            </div>
+            <button class="btn" onclick="loadStatusReport()">Load report</button>
+            <button class="btn" onclick="downloadStatusCsv()">Download CSV</button>
+        </div>
+        <div id="status-report"><div class="sub">Pick a date range and load the report.</div></div>
+    </div>
+
   <div class="section">
     <div class="section-title" style="font-size:24px; font-weight:800; margin-bottom:20px;">Agents</div>
     <div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;">
@@ -296,6 +314,8 @@ window.setRange = async (range) => {
     
     document.getElementById('report-start').value = start;
     document.getElementById('report-end').value = end;
+    document.getElementById('status-start').value = start;
+    document.getElementById('status-end').value = end;
     
     await fetchReports(start, end);
 };
@@ -329,6 +349,50 @@ async function fetchReports(start, end) {
     }
 }
 
+function fmtDur(s) {
+    s = Math.max(0, Math.round(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+}
+function fmtTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    return d.toLocaleString();
+}
+window.loadStatusReport = async () => {
+    const start = document.getElementById('status-start').value;
+    const end = document.getElementById('status-end').value;
+    const box = document.getElementById('status-report');
+    if (!start || !end) { showToast('Select valid dates', 'error'); return; }
+    box.innerHTML = '<div class="sub">Loading...</div>';
+    try {
+        const r = await fetch(`/api/reports/status?start=${start}&end=${end}`, { credentials: 'include' });
+        const data = await r.json();
+        if (!data.ok) { box.innerHTML = '<div class="sub">Failed to load the status report.</div>'; return; }
+        let html = '';
+        for (const a of data.agents) {
+            html += '<h3 style="margin:16px 0 6px;">' + a.agent + '</h3>';
+            if (!a.segments.length) { html += '<div class="sub">No status time in this range.</div>'; continue; }
+            html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Status</th><th>Entered</th><th>Exited</th><th>Duration</th></tr></thead><tbody>';
+            for (const s of a.segments) {
+                html += '<tr><td>' + s.status + '</td><td>' + fmtTime(s.entered_at) + '</td><td>' + (s.open ? 'Still in this status' : fmtTime(s.exited_at)) + '</td><td>' + fmtDur(s.duration_seconds) + '</td></tr>';
+            }
+            for (const st of Object.keys(a.totals)) {
+                html += '<tr style="font-weight:700; background:#f9fafb;"><td>Total: ' + st + '</td><td></td><td></td><td>' + fmtDur(a.totals[st]) + '</td></tr>';
+            }
+            html += '</tbody></table></div>';
+        }
+        box.innerHTML = html || '<div class="sub">No status time in this range.</div>';
+    } catch (e) {
+        box.innerHTML = '<div class="sub">Failed to load the status report.</div>';
+    }
+};
+window.downloadStatusCsv = () => {
+    const start = document.getElementById('status-start').value;
+    const end = document.getElementById('status-end').value;
+    if (!start || !end) { showToast('Select valid dates', 'error'); return; }
+    window.location.href = `/api/reports/status.csv?start=${start}&end=${end}`;
+};
 window.changeStatus = async (id, s) => {
     if(!s) return;
     const res = await api(`/api/agents/${id}/status`, {status: s});
@@ -865,6 +929,7 @@ def page_manager(request: Request):
       <a href="/agent">Agent View</a>
       <a href="/call-history">Call History</a>
       <a href="/sms">SMS</a>
+      <a href="/help">Help</a>
     </nav>
   </div>
   <div style="display:flex; align-items:center; gap:20px;">
@@ -937,7 +1002,7 @@ async def api_agent_all_queues(agent_id: int, body: QueueBody, request: Request)
     row = c.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
     if not row: raise HTTPException(404, "agent not found")
     if body.on and row["status"] == "Logout / Offline": await _update_agent_status(agent_id, "Login / Available", actor="Manager")
-    elif not body.on and row["status"] != "Logout / Offline" and row["status"] != "Break / Lunch": await _update_agent_status(agent_id, "Logout / Offline", actor="Manager")
+    elif not body.on and row["status"] != "Logout / Offline" and row["status"] not in QUEUE_PAUSED_STATUSES: await _update_agent_status(agent_id, "Logout / Offline", actor="Manager")
     for q_name in QUEUES:
         _pending_toggles[(agent_id, q_name)] = time.time()
         _set_queue_flag(agent_id, q_name, body.on)
@@ -960,7 +1025,7 @@ async def api_mass_queue(body: MassBody, request: Request):
     agents = c.execute("SELECT * FROM agents WHERE phone != ''").fetchall()
     for a in agents:
         if body.on and a["status"] == "Logout / Offline": await _update_agent_status(a["id"], "Login / Available", actor="Manager")
-        elif not body.on and a["status"] != "Logout / Offline" and a["status"] != "Break / Lunch": await _update_agent_status(a["id"], "Logout / Offline", actor="Manager")
+        elif not body.on and a["status"] != "Logout / Offline" and a["status"] not in QUEUE_PAUSED_STATUSES: await _update_agent_status(a["id"], "Logout / Offline", actor="Manager")
         for q_name in body.queues:
             _pending_toggles[(a["id"], q_name)] = time.time()
             _set_queue_flag(a["id"], q_name, body.on)

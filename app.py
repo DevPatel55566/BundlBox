@@ -14,6 +14,7 @@ import manager
 import agent
 import sms
 import call_history
+import help_page
 
 # Import the background task for stop listener
 from stop_listener import stop_listener_loop
@@ -43,6 +44,7 @@ app.include_router(agent.router)
 app.include_router(sms.router)
 app.include_router(reports.router)
 app.include_router(call_history.router)
+app.include_router(help_page.router)
 
 LOGIN_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap');

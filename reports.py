@@ -1,7 +1,10 @@
+import csv
+import io
 import logging
 from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import Response
 from database import connect
-from utils import get_session
+from utils import get_session, status_report_segments
 
 log = logging.getLogger("app")
 router = APIRouter()
@@ -49,3 +52,49 @@ async def api_get_reports(request: Request, start: str, end: str):
         })
 
     return {"ok": True, "metrics": metrics}
+
+@router.get("/api/reports/status")
+async def api_get_status_report(request: Request, start: str, end: str):
+    sess = get_session(request)
+    if not sess or sess["role"] != "manager":
+        raise HTTPException(403, "manager only")
+
+    c = connect()
+    agents = c.execute("SELECT id, name FROM agents ORDER BY name").fetchall()
+
+    out = []
+    for a in agents:
+        segments, totals = status_report_segments(a["id"], start, end)
+        out.append({
+            "agent_id": a["id"],
+            "agent": a["name"],
+            "segments": segments,
+            "totals": totals,
+        })
+
+    return {"ok": True, "start": start, "end": end, "agents": out}
+
+
+@router.get("/api/reports/status.csv")
+async def api_get_status_report_csv(request: Request, start: str, end: str):
+    sess = get_session(request)
+    if not sess or sess["role"] != "manager":
+        raise HTTPException(403, "manager only")
+
+    c = connect()
+    agents = c.execute("SELECT id, name FROM agents ORDER BY name").fetchall()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["agent", "status", "entered_at", "exited_at", "duration_seconds"])
+    for a in agents:
+        segments, _totals = status_report_segments(a["id"], start, end)
+        for s in segments:
+            writer.writerow([a["name"], s["status"], s["entered_at"], s["exited_at"] or "", s["duration_seconds"]])
+
+    filename = "status-report-" + start + "-to-" + end + ".csv"
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=" + chr(34) + filename + chr(34)},
+    )

@@ -218,6 +218,7 @@ def page_call_history(request: Request):
       <a href="/agent">Agent View</a>
       <a href="/call-history" class="active">Call History</a>
       <a href="/sms">SMS</a>
+      <a href="/help">Help</a>
     </nav>
   </div>
   <div style="display:flex; align-items:center; gap:20px;">
