@@ -461,19 +461,43 @@ window.loadStatusReport = async () => {
         const data = await r.json();
         if (!data.ok) { box.innerHTML = '<div class="sub">Failed to load the status report.</div>'; return; }
         let html = '';
+        // Summary: one row per agent, time in each working status. This is the
+        // payroll view — no Logout column, so logged-out time never counts.
+        html += '<h3 style="margin:16px 0 6px;">Time in each status</h3>';
+        html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Agent</th><th>Login / Available</th><th>Break / Lunch</th><th>Admin / Wrap Up</th><th>Outbound</th><th>Total</th></tr></thead><tbody>';
+        let anyWork = false;
         for (const a of data.agents) {
-            html += '<h3 style="margin:16px 0 6px;">' + a.agent + '</h3>';
-            if (!a.segments.length) { html += '<div class="sub">No status time in this range.</div>'; continue; }
-            html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Status</th><th>Entered</th><th>Exited</th><th>Duration</th></tr></thead><tbody>';
+            const t = a.totals || {};
+            const login = t['Login / Available'] || 0;
+            const brk = t['Break / Lunch'] || 0;
+            const admin = t['Admin / Wrap Up'] || 0;
+            const out = t['Outbound'] || 0;
+            const total = login + brk + admin + out;
+            if (total > 0) anyWork = true;
+            html += '<tr><td>' + a.agent + '</td><td>' + fmtDur(login) + '</td><td>' + fmtDur(brk) + '</td><td>' + fmtDur(admin) + '</td><td>' + fmtDur(out) + '</td><td style="font-weight:700;">' + fmtDur(total) + '</td></tr>';
+        }
+        html += '</tbody></table></div>';
+        if (!anyWork) { html += '<div class="sub" style="margin-top:8px;">No working time in this range.</div>'; }
+        // Detail: every status change in one table, all agents together.
+        const rows = [];
+        for (const a of data.agents) {
             for (const s of a.segments) {
-                html += '<tr><td>' + s.status + '</td><td>' + fmtTime(s.entered_at) + '</td><td>' + (s.open ? 'Still in this status' : fmtTime(s.exited_at)) + '</td><td>' + fmtDur(s.duration_seconds) + '</td></tr>';
+                rows.push({ agent: a.agent, status: s.status, entered_at: s.entered_at, exited_at: s.exited_at, open: s.open, duration_seconds: s.duration_seconds });
             }
-            for (const st of Object.keys(a.totals)) {
-                html += '<tr style="font-weight:700; background:#f9fafb;"><td>Total: ' + st + '</td><td></td><td></td><td>' + fmtDur(a.totals[st]) + '</td></tr>';
+        }
+        html += '<h3 style="margin:24px 0 6px;">Every status change</h3>';
+        if (!rows.length) {
+            html += '<div class="sub">No status time in this range.</div>';
+        } else {
+            rows.sort((x, y) => (x.agent < y.agent ? -1 : x.agent > y.agent ? 1 : (x.entered_at < y.entered_at ? -1 : 1)));
+            html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Agent</th><th>Status</th><th>Entered</th><th>Exited</th><th>Duration</th></tr></thead><tbody>';
+            for (const s of rows) {
+                html += '<tr><td>' + s.agent + '</td><td>' + s.status + '</td><td>' + fmtTime(s.entered_at) + '</td><td>' + (s.open ? 'Still in this status' : fmtTime(s.exited_at)) + '</td><td>' + fmtDur(s.duration_seconds) + '</td></tr>';
             }
             html += '</tbody></table></div>';
         }
-                if (start !== end) {
+        // Day by day: one row per agent per day, time in each working status.
+        if (start !== end) {
             const daily = {};
             for (const a of data.agents) {
                 for (const s of a.segments) {
@@ -487,22 +511,27 @@ window.loadStatusReport = async () => {
             const days = Object.keys(daily).sort();
             if (days.length) {
                 html += '<h3 style="margin:24px 0 6px;">Day by day</h3>';
-                html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Date</th><th>Agent</th><th>Status</th><th>Total</th></tr></thead><tbody>';
+                html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Date</th><th>Agent</th><th>Login / Available</th><th>Break / Lunch</th><th>Admin / Wrap Up</th><th>Outbound</th><th>Total</th></tr></thead><tbody>';
                 for (const day of days) {
                     for (const ag of Object.keys(daily[day]).sort()) {
-                        for (const st of Object.keys(daily[day][ag]).sort()) {
-                            html += '<tr><td>' + day + '</td><td>' + ag + '</td><td>' + st + '</td><td>' + fmtDur(daily[day][ag][st]) + '</td></tr>';
-                        }
+                        const t = daily[day][ag];
+                        const login = t['Login / Available'] || 0;
+                        const brk = t['Break / Lunch'] || 0;
+                        const admin = t['Admin / Wrap Up'] || 0;
+                        const out = t['Outbound'] || 0;
+                        const total = login + brk + admin + out;
+                        html += '<tr><td>' + day + '</td><td>' + ag + '</td><td>' + fmtDur(login) + '</td><td>' + fmtDur(brk) + '</td><td>' + fmtDur(admin) + '</td><td>' + fmtDur(out) + '</td><td style="font-weight:700;">' + fmtDur(total) + '</td></tr>';
                     }
                 }
                 html += '</tbody></table></div>';
             }
         }
-        box.innerHTML = html || '<div class="sub">No status time in this range.</div>';
+        box.innerHTML = html;
     } catch (e) {
         box.innerHTML = '<div class="sub">Failed to load the status report.</div>';
     }
 };
+
 window.downloadStatusCsv = () => {
     const start = document.getElementById('status-start').value;
     const end = document.getElementById('status-end').value;
