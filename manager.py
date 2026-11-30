@@ -461,22 +461,20 @@ window.loadStatusReport = async () => {
         const data = await r.json();
         if (!data.ok) { box.innerHTML = '<div class="sub">Failed to load the status report.</div>'; return; }
         let html = '';
-        // Summary: one row per agent, time in each working status. This is the
-        // payroll view — no Logout column, so logged-out time never counts.
-        html += '<h3 style="margin:16px 0 6px;">Time in each status</h3>';
-        html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Agent</th><th>Login / Available</th><th>Break / Lunch</th><th>Admin / Wrap Up</th><th>Total</th></tr></thead><tbody>';
-        let anyWork = false;
+        // Detail: one row per status change, exactly as in the CSV export
+        // (agent, status, entered, exited, duration) — same rows, same order,
+        // so the table on the page and the downloaded CSV are the same table.
+        html += '<h3 style="margin:16px 0 6px;">Status changes</h3>';
+        html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Agent</th><th>Status</th><th>Entered</th><th>Exited</th><th>Duration</th></tr></thead><tbody>';
+        let anyRows = false;
         for (const a of data.agents) {
-            const t = a.totals || {};
-            const login = t['Login / Available'] || 0;
-            const brk = t['Break / Lunch'] || 0;
-            const admin = t['Admin / Wrap Up'] || 0;
-            const total = login + brk + admin;
-            if (total > 0) anyWork = true;
-            html += '<tr><td>' + a.agent + '</td><td>' + fmtDur(login) + '</td><td>' + fmtDur(brk) + '</td><td>' + fmtDur(admin) + '</td><td style="font-weight:700;">' + fmtDur(total) + '</td></tr>';
+            for (const s of (a.segments || [])) {
+                anyRows = true;
+                html += '<tr><td>' + a.agent + '</td><td>' + s.status + '</td><td>' + fmtTime(s.entered_at) + '</td><td>' + (s.exited_at ? fmtTime(s.exited_at) : '\u2014') + '</td><td>' + fmtDur(s.duration_seconds) + '</td></tr>';
+            }
         }
         html += '</tbody></table></div>';
-        if (!anyWork) { html += '<div class="sub" style="margin-top:8px;">No working time in this range.</div>'; }
+        if (!anyRows) { html += '<div class="sub" style="margin-top:8px;">No status changes in this range.</div>'; }
         // Day by day: one row per agent per day, time in each working status.
         if (start !== end) {
             const daily = {};
