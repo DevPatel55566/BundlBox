@@ -842,8 +842,10 @@
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from utils import get_session, home_for_role
+from utils import get_session, home_for_role, ensure_data_fresh
+from database import connect
 import json
+import re
 
 router = APIRouter()
 
@@ -1380,6 +1382,15 @@ function render(){
   }
 
   if (!a) {
+    // Keep the name/extension the server rendered into the page, so the
+    // header stays correct even when the live snapshot has no matching
+    // agent yet (Vercel cold start / re-synced agent ids).
+    if (typeof SESSION_AGENT_NAME !== 'undefined' && SESSION_AGENT_NAME) {
+      document.getElementById('emp-name').textContent = SESSION_AGENT_NAME;
+      document.getElementById('emp-ext').textContent = 'EXT ' + (SESSION_AGENT_PHONE || '—');
+      document.getElementById('avatar').textContent = SESSION_AGENT_INITIALS;
+      return;
+    }
     document.getElementById('emp-name').textContent = "NO AGENT";
     document.getElementById('emp-ext').textContent = "Select above";
     document.getElementById('avatar').textContent = "?";
@@ -1560,7 +1571,43 @@ def page_agent(request: Request):
         return RedirectResponse(home_for_role(sess["role"]), status_code=302)
     
     agent_id = sess.get("agent_id")
+    # Server-render the agent's name + extension into the page, so the
+    # cockpit shows them immediately instead of waiting for the live
+    # snapshot (which can be slow or fail on a Vercel cold start).
+    agent_name = ""
+    agent_phone = ""
+    if agent_id:
+        try:
+            ensure_data_fresh()
+            c = connect()
+            row = c.execute("SELECT name, phone FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row:
+                agent_name = re.sub(r"^[0-9]+\s+", "", row["name"] or "").replace('"', "").strip()
+                agent_phone = row["phone"] or ""
+        except Exception:
+            agent_name = ""
+            agent_phone = ""
+    agent_initials = "?"
+    if agent_name:
+        _parts = re.sub(r"[0-9]", "", agent_name).replace('"', "").strip().split()
+        if len(_parts) >= 2:
+            agent_initials = (_parts[0][0] + _parts[1][0]).upper()
+        elif _parts:
+            agent_initials = _parts[0][0].upper()
+    body = AGENT_BODY
+    if agent_name:
+        body = body.replace('<div class="avatar" id="avatar">?</div>', '<div class="avatar" id="avatar">' + agent_initials + '</div>', 1)
+        body = body.replace('<h2 id="emp-name">—</h2>', '<h2 id="emp-name">' + agent_name + '</h2>', 1)
+        body = body.replace('<p id="emp-ext">EXT —</p>', '<p id="emp-ext">EXT ' + (agent_phone or "—") + '</p>', 1)
     script = AGENT_SCRIPT_TEMPLATE.replace("{agent_id}", str(agent_id) if agent_id else "null")
+    script = script.replace(
+        "const SESSION_AGENT_ID = " + (str(agent_id) if agent_id else "null") + ";",
+        "const SESSION_AGENT_ID = " + (str(agent_id) if agent_id else "null") + ";\n"
+        "const SESSION_AGENT_NAME = " + json.dumps(agent_name) + ";\n"
+        "const SESSION_AGENT_PHONE = " + json.dumps(agent_phone) + ";\n"
+        "const SESSION_AGENT_INITIALS = " + json.dumps(agent_initials) + ";",
+        1,
+    )
     
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -1588,7 +1635,7 @@ def page_agent(request: Request):
   </div>
 </header>
 <main class="view">
-{AGENT_BODY}
+{body}
 </main>
 <script>
 const STATUSES = {json.dumps(globals().get('STATUSES', []))}; const QUEUES = {json.dumps(globals().get('QUEUES', []))};
