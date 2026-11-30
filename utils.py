@@ -571,6 +571,15 @@ def _is_pending(agent_id: int, queue: str) -> bool:
         _pending_toggles.pop(key, None); return False
     return True
 
+
+def _naive_dt(value):
+    """Parse an ISO timestamp and drop any timezone, so it compares safely
+    with the app's naive Toronto datetimes. Supabase timestamps carry a
+    timezone ("...+00"); comparing those with naive datetimes raises
+    TypeError and crashes snapshot_full() with a 500."""
+    return datetime.fromisoformat(str(value)).replace(tzinfo=None)
+
+
 def _queue_seconds(agent_id: int) -> dict:
     c = connect()
     out = {q: 0 for q in QUEUES}
@@ -578,7 +587,7 @@ def _queue_seconds(agent_id: int) -> dict:
     for r in c.execute("SELECT queue, joined, at FROM queue_events WHERE agent_id=? ORDER BY id", (agent_id,)):
         q = r["queue"]
         if q not in QUEUES: continue
-        at = datetime.fromisoformat(r["at"])
+        at = _naive_dt(r["at"])
         if r["joined"] == 1:
             open_ts.setdefault(q, at)
         else:
@@ -602,8 +611,8 @@ def _status_seconds(agent_id):
     end_today = start_today + timedelta(days=1)
     out = {}
     for r in c.execute("SELECT status,started_at,ended_at FROM status_events WHERE agent_id=?", (agent_id,)):
-        start = datetime.fromisoformat(r["started_at"])
-        end = datetime.fromisoformat(r["ended_at"]) if r["ended_at"] else now_local()
+        start = _naive_dt(r["started_at"])
+        end = _naive_dt(r["ended_at"]) if r["ended_at"] else now_local()
         start = max(start, start_today)
         end = min(end, end_today)
         if start >= end: continue
@@ -633,7 +642,7 @@ def status_report_segments(agent_id: int, start: str, end: str):
         "ORDER BY started_at",
         (agent_id, end_day.isoformat(), start_day.isoformat()),
     ):
-        entered = datetime.fromisoformat(r["started_at"])
+        entered = _naive_dt(r["started_at"])
         open_seg = r["ended_at"] is None
 
         # A logged-out agent is not "in" a status. An open Logout /
@@ -643,7 +652,7 @@ def status_report_segments(agent_id: int, start: str, end: str):
         if open_seg and r["status"] == "Logout / Offline":
             continue
     
-        exited = now if open_seg else datetime.fromisoformat(r["ended_at"])
+        exited = now if open_seg else _naive_dt(r["ended_at"])
         clipped_start = max(entered, start_day)
         clipped_end = min(exited, end_day)
         if clipped_start >= clipped_end:
@@ -672,7 +681,7 @@ def _get_login_logout_times(agent_id: int):
         (agent_id, start_today.isoformat(), end_today.isoformat())
     ).fetchone()
     if first_login:
-        dt = datetime.fromisoformat(first_login["started_at"])
+        dt = _naive_dt(first_login["started_at"])
         login_time = dt.strftime("%I:%M %p").lstrip("0")
 
     # Latest logout (if currently offline)
@@ -686,7 +695,7 @@ def _get_login_logout_times(agent_id: int):
             (agent_id, start_today.isoformat(), end_today.isoformat())
         ).fetchone()
         if logout_row:
-            dt = datetime.fromisoformat(logout_row["started_at"])
+            dt = _naive_dt(logout_row["started_at"])
             logout_time = dt.strftime("%I:%M %p").lstrip("0")
     
     return login_time, logout_time
@@ -1097,7 +1106,7 @@ async def break_expiry_loop():
         except: continue
         
         for row in rows:
-            try: since = datetime.fromisoformat(row["status_since"])
+            try: since = _naive_dt(row["status_since"])
             except: continue
             if (now - since).total_seconds() < BREAK_LIMIT_SECONDS: continue
             cur = c.execute("UPDATE agents SET break_notified=1 WHERE id=? AND break_notified=0 AND status='Break / Lunch'", (row["id"],))
