@@ -1260,7 +1260,6 @@ AGENT_BODY = """
         <button type="button" id="btn-break" class="btn-action btn-break" onclick="startMyBreak()">Start Break</button>
         <button type="button" id="btn-login" class="btn-action btn-in" onclick="logBackIn()">Log In</button>
         <button type="button" id="btn-wrapup" class="btn-action btn-admin" onclick="setStatus('Admin / Wrap Up')">Wrap Up</button>
-        <button type="button" id="btn-outbound" class="btn-action btn-outbound" onclick="setStatus('Outbound')">Outbound</button>
         <button type="button" id="btn-clockout" class="btn-action btn-out" onclick="clockOut()">Clock Out</button>
       </div>
     </div>
@@ -1460,12 +1459,23 @@ function render(){
   // Stats
   let answered = 0;
   let made = 0;
+  const extStr = String(a.phone || '');
+  const nameLower = cleanName.toLowerCase();
+  const codeMatch = a.name.match(/^(\d+)\s+/);
+  const codeStr = codeMatch ? codeMatch[1] : '';
+  const isMine = (v) => {
+    const s = (v || '').toLowerCase();
+    if (!s) return false;
+    if (extStr && s.includes(extStr)) return true;
+    if (nameLower && s.includes(nameLower)) return true;
+    if (codeStr && (s.startsWith(codeStr + ' ') || s.includes(' ' + codeStr + ' ') || s.startsWith(codeStr + '"'))) return true;
+    return false;
+  };
   (state.recentCalls || []).forEach(c => {
-    const dest = (c.destination || '').toLowerCase();
-    const src = (c.source || '').toLowerCase();
-    const ext = a.phone;
-    if (c.direction === 'Inbound' && c.status === 'Answer' && (dest.includes(ext) || dest.includes(cleanName.toLowerCase()))) answered++;
-    if (c.direction === 'Outbound' && (src.includes(ext) || src.includes(cleanName.toLowerCase()))) made++;
+    const dir = String(c.direction || '').toLowerCase();
+    const st = String(c.status || '').toLowerCase();
+    if (dir === 'inbound' && st === 'answer' && (isMine(c.destination) || isMine(c.source))) answered++;
+    if (dir === 'outbound' && (isMine(c.source) || isMine(c.destination))) made++;
   });
   document.getElementById('stat-answered').textContent = answered;
   document.getElementById('stat-made').textContent = made;
@@ -1481,17 +1491,15 @@ function render(){
   const pillBreak = document.getElementById('pill-break');
   const pillAdmin = document.getElementById('pill-admin');
   const btnWrapup = document.getElementById('btn-wrapup');
-  const btnOutbound = document.getElementById('btn-outbound');
 
   if (pendingStatus !== null) {
-    [btnIn, btnOut, btnBreak, btnLogin, pillAvail, pillBreak, pillAdmin, btnWrapup, btnOutbound].forEach(b => b.disabled = true);
+    [btnIn, btnOut, btnBreak, btnLogin, pillAvail, pillBreak, pillAdmin, btnWrapup].forEach(b => b.disabled = true);
   } else {
     btnIn.disabled = !isOffline;
     btnOut.disabled = isOffline;
     btnBreak.disabled = onBreak || isOffline;
     btnLogin.disabled = !onBreak;
     btnWrapup.disabled = isOffline || a.status === 'Admin / Wrap Up';
-    btnOutbound.disabled = isOffline || a.status === 'Outbound';
     
     // Pills logic
     pillAvail.disabled = isOffline || (!onBreak && a.status === 'Login / Available');
