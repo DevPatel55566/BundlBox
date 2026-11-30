@@ -270,6 +270,12 @@ MANAGER_BODY = """
     <div class="section">
         <div class="section-title" style="font-size:24px; font-weight:800; margin-bottom:20px;">Status report</div>
         <div class="sub">Time each agent spends in each status, for payroll and performance. Durations are within the selected dates.</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
+            <button class="btn-outline" onclick="setStatusRange('today')">Today</button>
+            <button class="btn-outline" onclick="setStatusRange('week')">This week</button>
+            <button class="btn-outline" onclick="setStatusRange('month')">This month</button>
+            <button class="btn-outline" onclick="setStatusRange('year')">This year</button>
+        </div>
         <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin:12px 0;">
             <div>
                 <div class="sub">From</div>
@@ -308,6 +314,30 @@ AGENT_VIEW_BODY = """
         </table>
     </div>
   </div>
+  <div class="section">
+        <div class="section-title" style="font-size:24px; font-weight:800; margin-bottom:20px;">Status report</div>
+        <div class="sub">Time each agent spends in each status, for payroll and performance. Durations are within the selected dates.</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
+            <button class="btn-outline" onclick="setStatusRange('today')">Today</button>
+            <button class="btn-outline" onclick="setStatusRange('week')">This week</button>
+            <button class="btn-outline" onclick="setStatusRange('month')">This month</button>
+            <button class="btn-outline" onclick="setStatusRange('year')">This year</button>
+        </div>
+        <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin:12px 0;">
+            <div>
+                <div class="sub">From</div>
+                <input type="date" id="status-start">
+            </div>
+            <div>
+                <div class="sub">To</div>
+                <input type="date" id="status-end">
+            </div>
+            <button class="btn" onclick="loadStatusReport()">Load report</button>
+            <button class="btn" onclick="downloadStatusCsv()">Download CSV</button>
+        </div>
+        <div id="status-report"><div class="sub">Pick a range above and load the report.</div></div>
+  </div>
+
 </div>
 """
 
@@ -401,6 +431,25 @@ function fmtTime(iso) {
     const d = new Date(iso);
     return d.toLocaleString();
 }
+window.setStatusRange = (preset) => {
+    const now = new Date();
+    const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const today = iso(now);
+    let start = today;
+    const end = today;
+    if (preset === 'week') {
+        const d = new Date(now);
+        d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+        start = iso(d);
+    } else if (preset === 'month') {
+        start = iso(new Date(now.getFullYear(), now.getMonth(), 1));
+    } else if (preset === 'year') {
+        start = iso(new Date(now.getFullYear(), 0, 1));
+    }
+    document.getElementById('status-start').value = start;
+    document.getElementById('status-end').value = end;
+    loadStatusReport();
+};
 window.loadStatusReport = async () => {
     const start = document.getElementById('status-start').value;
     const end = document.getElementById('status-end').value;
@@ -423,6 +472,31 @@ window.loadStatusReport = async () => {
                 html += '<tr style="font-weight:700; background:#f9fafb;"><td>Total: ' + st + '</td><td></td><td></td><td>' + fmtDur(a.totals[st]) + '</td></tr>';
             }
             html += '</tbody></table></div>';
+        }
+                if (start !== end) {
+            const daily = {};
+            for (const a of data.agents) {
+                for (const s of a.segments) {
+                    const day = (s.entered_at || '').slice(0, 10);
+                    if (!day) continue;
+                    daily[day] = daily[day] || {};
+                    daily[day][a.agent] = daily[day][a.agent] || {};
+                    daily[day][a.agent][s.status] = (daily[day][a.agent][s.status] || 0) + (s.duration_seconds || 0);
+                }
+            }
+            const days = Object.keys(daily).sort();
+            if (days.length) {
+                html += '<h3 style="margin:24px 0 6px;">Day by day</h3>';
+                html += '<div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;"><table class="agents-table" style="margin:0;"><thead style="background:#f9fafb;"><tr><th>Date</th><th>Agent</th><th>Status</th><th>Total</th></tr></thead><tbody>';
+                for (const day of days) {
+                    for (const ag of Object.keys(daily[day]).sort()) {
+                        for (const st of Object.keys(daily[day][ag]).sort()) {
+                            html += '<tr><td>' + day + '</td><td>' + ag + '</td><td>' + st + '</td><td>' + fmtDur(daily[day][ag][st]) + '</td></tr>';
+                        }
+                    }
+                }
+                html += '</tbody></table></div>';
+            }
         }
         box.innerHTML = html || '<div class="sub">No status time in this range.</div>';
     } catch (e) {
