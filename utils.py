@@ -635,10 +635,19 @@ def status_report_segments(agent_id: int, start: str, end: str):
     ):
         entered = datetime.fromisoformat(r["started_at"])
         open_seg = r["ended_at"] is None
+
+        # A logged-out agent is not "in" a status. An open Logout /
+        # Offline event would render as "Still in this status" with a
+        # duration counting up, even though the agent is not logged in
+        # at all. Skip it so the report only shows real working time.
+        if open_seg and r["status"] == "Logout / Offline":
+            continue
+    
         exited = now if open_seg else datetime.fromisoformat(r["ended_at"])
         clipped_start = max(entered, start_day)
         clipped_end = min(exited, end_day)
         if clipped_start >= clipped_end:
+            
             continue
         dur = int((clipped_end - clipped_start).total_seconds())
         segments.append({
