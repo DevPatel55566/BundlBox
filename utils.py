@@ -973,27 +973,32 @@ def _apply_telico_snapshot(snap):
 # On Vercel the SQLite DB lives in /tmp and is wiped on every cold start /
 # redeploy, so a fresh instance has no agents and empty reports until the
 # daily cron sync runs. To keep the wallboard and reports working, any read
-# of live data first checks whether the DB is empty and, if Telico is
-# configured, runs one sync pass right then. Guarded so it runs at most
+# of live data runs one Telico sync pass right then, if Telico is configured
+# and no sync has succeeded yet on this instance. Guarded so it runs at most
 # once every 5 minutes and concurrent requests never stampede Telico.
+# NOTE: this must NOT be gated on the agents count. Agents now also come
+# from Supabase at seed time, so a fresh instance already has 14 agents —
+# gating on an empty agents table would skip the Telico sync entirely and
+# leave every call report / queue total / recent call empty.
 _lazy_sync_lock = threading.Lock()
 _lazy_sync_last_attempt = 0.0
 
 
 def ensure_data_fresh():
-    """Sync once from Telico if the local DB is empty (fresh Vercel instance)."""
+    """Sync once from Telico on a fresh instance, even if agents are already present.
+
+    Agents may already be in the DB (from Supabase at seed time), but the
+    Telico call details — queue totals, calls answered/missed, recent calls,
+    line stats — only arrive via a Telico sync, so the trigger is whether a
+    sync has succeeded on this instance, not whether the agents table is empty.
+    """
     global _lazy_sync_last_attempt
     if not telico_client.is_configured():
         return
+    if _last_sync.get("ok"):
+        return
     now = time.time()
     if now - _lazy_sync_last_attempt < 300:
-        return
-    try:
-        c = connect()
-        n = c.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
-    except Exception:
-        return
-    if n:
         return
     if not _lazy_sync_lock.acquire(blocking=False):
         return
