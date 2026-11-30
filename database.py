@@ -131,6 +131,7 @@ def seed():
     # Runs before ensure_default_users() so per-agent logins are seeded too.
     # Safe no-op when SUPABASE_URL / SUPABASE_ANON_KEY are unset, and never
     # raises — Telico sync remains the fallback.
+    sync_status_events_from_supabase()
     sync_agents_from_supabase()
     ensure_default_users()
 
@@ -154,13 +155,109 @@ def _naive_iso(value, fallback):
         return fallback
 
 
+
+def _supabase_base():
+    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    return (url, key) if url and key else (None, None)
+
+
+def _supabase_request(url, key, path, method="GET", body=None, prefer=None):
+    headers = {"apikey": key, "Authorization": "Bearer " + key, "Accept": "application/json"}
+    if prefer:
+        headers["Prefer"] = prefer
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.read().decode("utf-8")
+
+
+def upsert_status_event_supabase(event_id, agent_id, status, started_at, ended_at):
+    """Write one status_event row to Supabase (upsert by id). Never raises."""
+    url, key = _supabase_base()
+    if not url:
+        return False
+    try:
+        _supabase_request(url, key, "/rest/v1/status_events", method="POST",
+                          body={"id": event_id, "agent_id": agent_id, "status": status,
+                                "started_at": started_at, "ended_at": ended_at},
+                          prefer="resolution=merge-duplicates")
+        return True
+    except Exception:
+        return False
+
+
+def update_agent_status_supabase(agent_id, status, status_since, shift_start=None):
+    """Update one agent's live status in Supabase. Never raises."""
+    url, key = _supabase_base()
+    if not url:
+        return False
+    try:
+        body = {"status": status, "status_since": status_since}
+        if shift_start is not None:
+            body["shift_start"] = shift_start
+        _supabase_request(url, key, f"/rest/v1/agents?id=eq.{agent_id}", method="PATCH",
+                          body=body, prefer="return=minimal")
+        return True
+    except Exception:
+        return False
+
+
+def sync_status_events_from_supabase():
+    """Fetch the status_events table from Supabase into local SQLite.
+
+    Inserts rows missing locally (by id) and fills in ended_at where the
+    local row is still open but Supabase has an end time. Returns the number
+    of rows newly inserted, 0 when Supabase is not configured or the fetch
+    fails. Never raises.
+    """
+    url, key = _supabase_base()
+    if not url:
+        return 0
+    try:
+        raw = _supabase_request(url, key,
+            "/rest/v1/status_events?select=id,agent_id,status,started_at,ended_at&order=id")
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            return 0
+        c = connect()
+        loaded = 0
+        for r in rows:
+            try:
+                eid = int(r.get("id"))
+                aid = int(r.get("agent_id"))
+                status = str(r.get("status") or "")
+                started = _naive_iso(r.get("started_at"), now_iso())
+                if not status:
+                    continue
+            except Exception:
+                continue
+            ended = _naive_iso(r.get("ended_at"), None) if r.get("ended_at") else None
+            existing = c.execute("SELECT ended_at FROM status_events WHERE id=?", (eid,)).fetchone()
+            if existing is None:
+                c.execute("INSERT INTO status_events (id, agent_id, status, started_at, ended_at) VALUES (?,?,?,?,?)",
+                          (eid, aid, status, started, ended))
+                loaded += 1
+            elif existing["ended_at"] is None and ended is not None:
+                c.execute("UPDATE status_events SET ended_at=? WHERE id=?", (ended, eid))
+        c.commit()
+        return loaded
+    except Exception:
+        return 0
+
+
 def sync_agents_from_supabase():
     """Fetch the agents table from Supabase and upsert it into local SQLite.
 
-    Agents table only — no other Supabase table is read. Returns the number
-    of agents newly inserted, 0 when Supabase is not configured or the fetch
-    fails. Never raises. For agents already in the local DB only name/phone
-    are updated; their live status is never overwritten by Supabase.
+    Returns the number of agents newly inserted, 0 when Supabase is not
+    configured or the fetch fails. Never raises. For agents already in the
+    local DB only name/phone are updated; their live status is never
+    overwritten by Supabase. A seed status_event is only created when the
+    agent has no status_events at all (sync_status_events runs first in
+    seed(), so events already in Supabase are not duplicated), and the seed
+    event is upserted to Supabase so it survives the next redeploy.
     """
     url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     key = os.getenv("SUPABASE_ANON_KEY", "").strip()
@@ -199,7 +296,10 @@ def sync_agents_from_supabase():
                      int(r.get("french") or 0), int(r.get("english") or 0), int(r.get("delivery") or 0),
                      str(r.get("break_saved_queues") or ""), int(r.get("break_notified") or 0)),
                 )
-                c.execute("INSERT INTO status_events (agent_id, status, started_at) VALUES (?,?,?)", (aid, status, started))
+                has_events = c.execute("SELECT COUNT(*) FROM status_events WHERE agent_id=?", (aid,)).fetchone()[0]
+                if not has_events:
+                    cur = c.execute("INSERT INTO status_events (agent_id, status, started_at) VALUES (?,?,?)", (aid, status, started))
+                    upsert_status_event_supabase(cur.lastrowid, aid, status, started, None)
                 loaded += 1
             elif existing["name"] != name or existing["phone"] != phone:
                 c.execute("UPDATE agents SET name=?, phone=? WHERE id=?", (name, phone, existing["id"]))
