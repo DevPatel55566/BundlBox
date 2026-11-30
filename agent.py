@@ -1296,13 +1296,11 @@ function ensureOverlay(){
 function showBreakOverlay(){
   const ov = ensureOverlay(); ov.classList.add('show');
   if (navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 500]);
-  beep();
   if ('Notification' in window && Notification.permission === 'granted') {
     try {
       new Notification('Break is over', { body: 'Your desk phone is ringing. Answer it, then tap OK in the app.', tag: 'cc-break-over', requireInteraction: true });
     } catch (e) {{}}
   }
-}
 }
 window.acknowledgeBreakOver = async () => {
   const btn = document.getElementById('alert-overlay-btn');
