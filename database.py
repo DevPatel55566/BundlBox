@@ -2,6 +2,7 @@ import sqlite3
 import os
 import json
 import re
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -125,8 +126,68 @@ def seed():
     }
     c.execute("INSERT OR IGNORE INTO schedule (id, data) VALUES (1, ?)", (json.dumps(default_schedule),))
     c.commit()
-    
+
+    # Agents come from Supabase when configured (agents table only).
+    # Runs before ensure_default_users() so per-agent logins are seeded too.
+    # Safe no-op when SUPABASE_URL / SUPABASE_ANON_KEY are unset, and never
+    # raises — Telico sync remains the fallback.
+    sync_agents_from_supabase()
     ensure_default_users()
+
+
+def sync_agents_from_supabase():
+    """Fetch the agents table from Supabase and upsert it into local SQLite.
+
+    Agents table only — no other Supabase table is read. Returns the number
+    of agents newly inserted, 0 when Supabase is not configured or the fetch
+    fails. Never raises. For agents already in the local DB only name/phone
+    are updated; their live status is never overwritten by Supabase.
+    """
+    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    if not url or not key:
+        return 0
+    try:
+        req = urllib.request.Request(
+            url + "/rest/v1/agents?select=id,name,phone,status,status_since,shift_start,french,english,delivery,break_saved_queues,break_notified&order=id",
+            headers={"apikey": key, "Authorization": "Bearer " + key, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return 0
+        c = connect()
+        loaded = 0
+        for r in rows:
+            try:
+                aid = int(r.get("id"))
+                name = str(r.get("name") or "").strip()
+                phone = str(r.get("phone") or "")
+                if not name:
+                    continue
+            except Exception:
+                continue
+            existing = c.execute("SELECT * FROM agents WHERE id=?", (aid,)).fetchone()
+            if existing is None and phone:
+                existing = c.execute("SELECT * FROM agents WHERE phone=?", (phone,)).fetchone()
+            if existing is None:
+                status = str(r.get("status") or "Logout / Offline")
+                started = str(r.get("status_since") or now_iso())
+                c.execute(
+                    "INSERT INTO agents (id, name, phone, status, status_since, shift_start, french, english, delivery, break_saved_queues, break_notified) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (aid, name, phone, status, started, str(r.get("shift_start") or now_iso()),
+                     int(r.get("french") or 0), int(r.get("english") or 0), int(r.get("delivery") or 0),
+                     str(r.get("break_saved_queues") or ""), int(r.get("break_notified") or 0)),
+                )
+                c.execute("INSERT INTO status_events (agent_id, status, started_at) VALUES (?,?,?)", (aid, status, started))
+                loaded += 1
+            elif existing["name"] != name or existing["phone"] != phone:
+                c.execute("UPDATE agents SET name=?, phone=? WHERE id=?", (name, phone, existing["id"]))
+        c.commit()
+        return loaded
+    except Exception:
+        return 0
+
 
 def ensure_agent_users():
     # Create or update a login for every agent: username and password are the agent feature code (leading digits of the agent name).
