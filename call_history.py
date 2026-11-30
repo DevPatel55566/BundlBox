@@ -203,6 +203,7 @@ def page_call_history(request: Request):
     if not sess: return RedirectResponse("/login", status_code=302)
     if sess["role"] not in ("manager", "wallboard"): return RedirectResponse(home_for_role(sess["role"]), status_code=302)
     
+    agent_link = '<a href="/agent">Agent View</a>' if sess.get("role") != "manager" else ""
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -215,7 +216,7 @@ def page_call_history(request: Request):
     <nav class="top-nav">
       <a href="/wallboard">Wallboard</a>
       <a href="/manager">Manager</a>
-      <a href="/agent">Agent View</a>
+      {agent_link}
       <a href="/call-history" class="active">Call History</a>
       <a href="/sms">SMS</a>
       <a href="/help">Help</a>

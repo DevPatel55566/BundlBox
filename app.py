@@ -7,7 +7,7 @@ import uvicorn
 import json
 import reports
 
-from database import seed
+from database import ensure_agent_users, seed
 from utils import make_session, get_session, drop_session, home_for_role, hub, snapshot_full, telico_sync_loop, break_expiry_loop, ensure_data_fresh, ensure_schedule_fresh
 import telico_client
 from utils import _apply_telico_snapshot
@@ -139,6 +139,9 @@ async def page_login_submit(request: Request):
     form = await request.form()
     username = (form.get("username") or "").strip()
     password = form.get("password") or ""
+
+    ensure_data_fresh()
+    ensure_agent_users()
     
     conn = connect()
     row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()

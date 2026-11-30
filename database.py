@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -127,7 +128,25 @@ def seed():
     
     ensure_default_users()
 
+def ensure_agent_users():
+    # Create or update a login for every agent: username and password are the agent feature code (leading digits of the agent name).
+    # Do not close the connection: connect() returns a cached shared connection used by the rest of the app.
+    conn = connect()
+    for row in conn.execute("SELECT id, name FROM agents").fetchall():
+        m = re.match("^([0-9]+)", row["name"] or "")
+        if not m:
+            continue
+        code = m.group(1)
+        conn.execute(
+            "INSERT INTO users (username, password, role, agent_id, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(username) DO UPDATE SET password=excluded.password, role=excluded.role, agent_id=excluded.agent_id",
+            (code, code, "agent", row["id"], datetime.now().isoformat()),
+        )
+    conn.commit()
+
+
 def ensure_default_users():
+    ensure_agent_users()
     c = connect()
     mgr_user = os.getenv("MANAGER_USERNAME", "colleen")
     mgr_pass = os.getenv("MANAGER_PASSWORD", "pw123456")

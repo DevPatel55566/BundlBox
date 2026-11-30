@@ -37,7 +37,7 @@ HELP_BODY = """
     <nav class="top-nav">
       <a href="/wallboard">Wallboard</a>
       <a href="/manager">Manager</a>
-      <a href="/agent">Agent View</a>
+      __AGENT_LINK__
       <a href="/call-history">Call History</a>
       <a href="/sms">SMS</a>
       <a href="/help" class="active">Help</a>
@@ -108,7 +108,8 @@ def page_help(request: Request):
     if not sess:
         return RedirectResponse("/login", status_code=303)
     role = str(sess.get("role") or "Account").title()
-    body = HELP_BODY.replace("__ROLE__", role)
+    agent_link = '<a href="/agent">Agent View</a>' if sess.get("role") != "manager" else ""
+    body = HELP_BODY.replace("__ROLE__", role).replace("__AGENT_LINK__", agent_link)
     return HTMLResponse(
         "<!doctype html><html><head><meta charset='utf-8'><title>Help - Bundl Box</title>"
         f"<style>{HELP_CSS}</style></head><body>{body}</body></html>"
