@@ -137,14 +137,18 @@ def seed():
 
 
 def _naive_iso(value, fallback):
-    """Normalize a timestamp from Supabase to a naive local ISO string.
+    """Normalize a timestamp from Supabase to a naive Toronto ISO string.
 
-    Supabase CURRENT_TIMESTAMP::text carries a timezone ("...+00"), and the
-    rest of the app compares timestamps against naive Toronto datetimes —
-    mixing the two crashes snapshot_full() with TypeError. Strip any tzinfo.
+    Supabase CURRENT_TIMESTAMP::text carries a timezone ("...+00", i.e. UTC),
+    and the rest of the app compares timestamps against naive Toronto
+    datetimes — mixing the two crashes snapshot_full() with TypeError, and
+    stripping the timezone without converting shows 5:34 PM for a 12:34 PM
+    Toronto time. Convert aware timestamps to Toronto first, then drop tz.
     """
     try:
         dt = datetime.fromisoformat(str(value).strip())
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(TZ)
         return dt.replace(tzinfo=None).isoformat(timespec="seconds")
     except Exception:
         return fallback
