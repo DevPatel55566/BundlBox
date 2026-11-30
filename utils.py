@@ -573,11 +573,15 @@ def _is_pending(agent_id: int, queue: str) -> bool:
 
 
 def _naive_dt(value):
-    """Parse an ISO timestamp and drop any timezone, so it compares safely
-    with the app's naive Toronto datetimes. Supabase timestamps carry a
-    timezone ("...+00"); comparing those with naive datetimes raises
-    TypeError and crashes snapshot_full() with a 500."""
-    return datetime.fromisoformat(str(value)).replace(tzinfo=None)
+    """Parse an ISO timestamp, convert it to Toronto time if it carries
+    a timezone, and drop the timezone, so it compares safely with the
+    app's naive Toronto datetimes. Supabase timestamps carry a timezone
+    ("...+00", UTC); stripping it without converting shows 5:34 PM for a
+    12:34 PM Toronto time. """
+    dt = datetime.fromisoformat(str(value))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(TZ)
+    return dt.replace(tzinfo=None)
 
 
 def _queue_seconds(agent_id: int) -> dict:
