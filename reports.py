@@ -82,6 +82,15 @@ async def api_get_status_report(request: Request, start: str, end: str):
     return {"ok": True, "start": start, "end": end, "agents": out}
 
 
+def _fmt_dur(total_seconds):
+    # Same H:MM:SS display as the page's fmtDur, so the CSV matches the table.
+    total_seconds = max(0, int(total_seconds or 0))
+    h = total_seconds // 3600
+    m = (total_seconds % 3600) // 60
+    s = total_seconds % 60
+    return f"{h}:{m:02d}:{s:02d}"
+
+
 @router.get("/api/reports/status.csv")
 async def api_get_status_report_csv(request: Request, start: str, end: str):
     sess = get_session(request)
@@ -93,11 +102,16 @@ async def api_get_status_report_csv(request: Request, start: str, end: str):
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["agent", "status", "entered_at", "exited_at", "duration_seconds"])
+    # Same table as the page's "Time in each status" summary: one row per
+    # agent, time in each working status, durations in H:MM:SS as displayed.
+    writer.writerow(["agent", "login_available", "break_lunch", "admin_wrap_up", "total"])
     for a in agents:
-        segments, _totals = status_report_segments(a["id"], start, end)
-        for s in segments:
-            writer.writerow([a["name"], s["status"], s["entered_at"], s["exited_at"] or "", s["duration_seconds"]])
+        _segments, totals = status_report_segments(a["id"], start, end)
+        login = totals.get("Login / Available", 0) or 0
+        brk = totals.get("Break / Lunch", 0) or 0
+        admin = totals.get("Admin / Wrap Up", 0) or 0
+        total = login + brk + admin
+        writer.writerow([a["name"], _fmt_dur(login), _fmt_dur(brk), _fmt_dur(admin), _fmt_dur(total)])
 
     filename = "status-report-" + start + "-to-" + end + ".csv"
     return Response(
