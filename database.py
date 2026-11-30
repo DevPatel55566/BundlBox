@@ -135,6 +135,21 @@ def seed():
     ensure_default_users()
 
 
+
+def _naive_iso(value, fallback):
+    """Normalize a timestamp from Supabase to a naive local ISO string.
+
+    Supabase CURRENT_TIMESTAMP::text carries a timezone ("...+00"), and the
+    rest of the app compares timestamps against naive Toronto datetimes —
+    mixing the two crashes snapshot_full() with TypeError. Strip any tzinfo.
+    """
+    try:
+        dt = datetime.fromisoformat(str(value).strip())
+        return dt.replace(tzinfo=None).isoformat(timespec="seconds")
+    except Exception:
+        return fallback
+
+
 def sync_agents_from_supabase():
     """Fetch the agents table from Supabase and upsert it into local SQLite.
 
@@ -172,10 +187,11 @@ def sync_agents_from_supabase():
                 existing = c.execute("SELECT * FROM agents WHERE phone=?", (phone,)).fetchone()
             if existing is None:
                 status = str(r.get("status") or "Logout / Offline")
-                started = str(r.get("status_since") or now_iso())
+                started = _naive_iso(r.get("status_since"), now_iso())
+                shifted = _naive_iso(r.get("shift_start"), now_iso())
                 c.execute(
                     "INSERT INTO agents (id, name, phone, status, status_since, shift_start, french, english, delivery, break_saved_queues, break_notified) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (aid, name, phone, status, started, str(r.get("shift_start") or now_iso()),
+                    (aid, name, phone, status, started, shifted,
                      int(r.get("french") or 0), int(r.get("english") or 0), int(r.get("delivery") or 0),
                      str(r.get("break_saved_queues") or ""), int(r.get("break_notified") or 0)),
                 )
