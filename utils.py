@@ -647,8 +647,7 @@ def status_report_segments(agent_id: int, start: str, end: str):
         clipped_start = max(entered, start_day)
         clipped_end = min(exited, end_day)
         if clipped_start >= clipped_end:
-            
-            continue
+                        continue
         dur = int((clipped_end - clipped_start).total_seconds())
         segments.append({
             "status": r["status"],
