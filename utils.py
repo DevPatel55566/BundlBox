@@ -772,15 +772,31 @@ def apply_status(agent_id, new_status):
     row = c.execute("SELECT status, shift_start FROM agents WHERE id=?", (agent_id,)).fetchone()
     if not row: return
     old_status = row["status"]
+    old_shift_start = row["shift_start"]
     ts = now_iso()
+    closed = c.execute("SELECT id, status, started_at FROM status_events WHERE agent_id=? AND ended_at IS NULL", (agent_id,)).fetchall()
     c.execute("UPDATE status_events SET ended_at=? WHERE agent_id=? AND ended_at IS NULL", (ts, agent_id))
-    c.execute("INSERT INTO status_events (agent_id, status, started_at) VALUES (?,?,?)", (agent_id, new_status, ts))
-    
+    cur = c.execute("INSERT INTO status_events (agent_id, status, started_at) VALUES (?,?,?)", (agent_id, new_status, ts))
+    new_event_id = cur.lastrowid
+
     if old_status == "Logout / Offline" and new_status != "Logout / Offline":
         c.execute("UPDATE agents SET status=?, status_since=?, shift_start=? WHERE id=?", (new_status, ts, ts, agent_id))
+        new_shift_start = ts
     else:
         c.execute("UPDATE agents SET status=?, status_since=? WHERE id=?", (new_status, ts, agent_id))
+        new_shift_start = old_shift_start
     c.commit()
+    # Persist to Supabase so the record survives a redeploy (the local
+    # SQLite DB is wiped on every Vercel deploy). A Supabase failure must
+    # never break the local status change, so this is best-effort only.
+    try:
+        from database import upsert_status_event_supabase, update_agent_status_supabase
+        for ev in closed:
+            upsert_status_event_supabase(ev["id"], agent_id, ev["status"], ev["started_at"], ts)
+        upsert_status_event_supabase(new_event_id, agent_id, new_status, ts, None)
+        update_agent_status_supabase(agent_id, new_status, ts, new_shift_start)
+    except Exception:
+        pass
 
 async def _update_agent_status(agent_id: int, new: str, actor: str = "System"):
     c = connect()
