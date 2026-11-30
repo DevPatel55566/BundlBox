@@ -159,6 +159,114 @@ def fetch_time_periods(group_id: int) -> list[dict]:
     return periods
 
 
+def fetch_time_period_detail(period_id: str) -> dict | None:
+    """Read one Telico time period back from its edit form.
+
+    Returns {name, start "HH:MM", end "HH:MM", date "YYYY-MM-DD" or None,
+    days_week ["1".."7"]} or None if the form could not be read.
+    A period is a repeating weekday period when days_week is set; otherwise
+    it is a one-off period for its date (days_week is the reliable signal —
+    the form's repeats flag is not always present as a readable field)."""
+    html = _get(f"/features/times/periods/edit/?id={period_id}")
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+    form = soup.find("form", action=re.compile(r"save"))
+    if not form:
+        return None
+    f = _form_to_dict(form)
+
+    def _hhmm(h, m):
+        try:
+            return f"{int(h):02d}:{int(m):02d}"
+        except (TypeError, ValueError):
+            return None
+
+    start = _hhmm(f.get("starthour"), f.get("startminute"))
+    end = _hhmm(f.get("endhour"), f.get("endminute"))
+    if not start or not end:
+        return None
+    date = None
+    try:
+        y, mo, d = int(f.get("start_year") or 0), int(f.get("start_month") or 0), int(f.get("start_day") or 0)
+        if y and mo and d:
+            date = f"{y:04d}-{mo:02d}-{d:02d}"
+    except (TypeError, ValueError):
+        date = None
+    days = f.get("days_week") or []
+    if isinstance(days, str):
+        days = [days]
+    return {
+        "id": str(period_id),
+        "name": f.get("name") or "",
+        "start": start,
+        "end": end,
+        "repeats": str(f.get("repeats", "0")) == "1",
+        "date": date,
+        "days_week": [str(x) for x in days],
+    }
+
+
+_DAY_BY_DOW = {"1": "Monday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday",
+               "5": "Friday", "6": "Saturday", "7": "Sunday"}
+
+
+def fetch_schedule_from_telico() -> dict | None:
+    """Rebuild the BundlBox schedule from Telico's time groups — the live truth.
+
+    Vercel's /tmp SQLite DB is per-instance, so a schedule saved on one
+    instance is invisible to the next; reading the hours back from Telico
+    keeps the page showing the real hours instead of stale defaults.
+    Returns {hours, exceptions} (future exceptions only) or None if Telico
+    could not be read."""
+    try:
+        groups = fetch_time_groups()
+    except Exception:
+        logger.exception("fetch_schedule_from_telico: could not list time groups")
+        return None
+    biz_id = groups.get("business hours") or "2303"
+    exc_id = None
+    for k, v in groups.items():
+        if any(kw in k for kw in ("closed early", "holiday", "closure", "exception")):
+            exc_id = v
+            break
+    hours = {d: {"open": False, "start": "09:00", "end": "17:00"} for d in
+             ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+    exceptions = []
+    today = datetime.now(TZ).date().isoformat()
+    try:
+        biz_periods = fetch_time_periods(int(biz_id))
+    except Exception:
+        logger.exception("fetch_schedule_from_telico: could not list business periods")
+        return None
+    for p in biz_periods[:30]:
+        det = fetch_time_period_detail(p["id"])
+        if not det:
+            continue
+        if det["days_week"]:
+            for dow in det["days_week"]:
+                day = _DAY_BY_DOW.get(str(dow))
+                if day:
+                    hours[day] = {"open": True, "start": det["start"], "end": det["end"]}
+        elif det["date"] and det["date"] >= today:
+            exceptions.append({"type": "open", "date": det["date"], "name": det["name"],
+                               "start": det["start"], "end": det["end"]})
+    if exc_id:
+        try:
+            exc_periods = fetch_time_periods(int(exc_id))
+        except Exception:
+            exc_periods = []
+        for p in exc_periods[:30]:
+            det = fetch_time_period_detail(p["id"])
+            if not det or not det["date"] or det["date"] < today:
+                continue
+            exceptions.append({"type": "closed", "date": det["date"], "name": det["name"],
+                               "start": "00:00", "end": "23:59"})
+    logger.info(f"fetch_schedule_from_telico: {sum(1 for h in hours.values() if h['open'])} open days, "
+                f"{len(exceptions)} future exceptions")
+    return {"hours": hours, "exceptions": exceptions}
+
+
 def _form_to_dict(form) -> dict:
     out: dict = {}
     for inp in form.find_all("input"):
@@ -197,11 +305,40 @@ def _form_to_dict(form) -> dict:
     return out
 
 
+# Telico rejects years outside the range its own time-period form allows
+# ("The years are invalid."). The form we just fetched lists the allowed
+# years, so read them from it instead of guessing: clamp to the offered
+# range, and never send a 20-year span — weekly periods are re-pushed on
+# every save anyway, so a 5-year horizon is plenty.
+REPEAT_HORIZON_YEARS = 5
+last_error: str = ""
+
+
+def _allowed_years(form, field: str) -> list[int] | None:
+    sel = form.find("select", {"name": field})
+    if not sel:
+        return None
+    years = []
+    for o in sel.find_all("option"):
+        v = (o.get("value") or o.get_text(strip=True) or "").strip()
+        try:
+            years.append(int(v))
+        except ValueError:
+            continue
+    return sorted(set(years)) or None
+
+
+def _clamp_year(year: int, allowed: list[int] | None, fallback_max: int) -> int:
+    if allowed:
+        return max(allowed[0], min(year, allowed[-1]))
+    return min(year, fallback_max)
+
+
 def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
+    global last_error
     from urllib.parse import urljoin
 
     s = _session_get()
-
     if period_id:
         form_path = f"/features/times/periods/edit/?id={period_id}"
     else:
@@ -209,12 +346,14 @@ def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
 
     html = _get(form_path)
     if not html:
+        last_error = "Could not load the Telico time-period form"
         logger.error(f"save_time_period {data['name']}: cannot fetch {form_path}")
         return False
 
     soup = BeautifulSoup(html, "html.parser")
     form = soup.find("form", action=re.compile(r"save"))
     if not form:
+        last_error = "Telico time-period form not found"
         logger.error(f"save_time_period {data['name']}: no save form on {form_path}")
         return False
 
@@ -239,22 +378,36 @@ def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
     payload["endminute"]   = str(int(em))
     payload["endsecond"]   = "59"
 
-    now = datetime.now()
+    now = datetime.now(TZ)
+    start_allowed = _allowed_years(form, "start_year")
+    end_allowed = _allowed_years(form, "end_year")
     if data.get("repeats"):
-        end_dt = now.replace(year=now.year + 20)
-        payload["start_year"]  = str(now.year)
+        start_year = _clamp_year(now.year, start_allowed, now.year + REPEAT_HORIZON_YEARS)
+        end_year = _clamp_year(now.year + REPEAT_HORIZON_YEARS, end_allowed,
+                               now.year + REPEAT_HORIZON_YEARS)
+        if end_year < start_year:
+            end_year = start_year
+        logger.info(f"save_time_period {data['name']}: years "
+                    f"{start_year}–{end_year} (form allows "
+                    f"{start_allowed[0] if start_allowed else '?'}-"
+                    f"{end_allowed[-1] if end_allowed else '?'})")
+        payload["start_year"]  = str(start_year)
         payload["start_month"] = f"{now.month:02d}"
         payload["start_day"]   = f"{now.day:02d}"
-        payload["end_year"]    = str(end_dt.year)
-        payload["end_month"]   = f"{end_dt.month:02d}"
-        payload["end_day"]     = f"{end_dt.day:02d}"
+        payload["end_year"]    = str(end_year)
+        payload["end_month"]   = f"{now.month:02d}"
+        payload["end_day"]     = f"{now.day:02d}"
         payload["days_week"]   = data.get("days_week", [])
     elif data.get("date"):
         d = datetime.strptime(data["date"], "%Y-%m-%d")
-        payload["start_year"]  = str(d.year)
+        clamped = _clamp_year(d.year, start_allowed, d.year)
+        if clamped != d.year:
+            logger.warning(f"save_time_period {data['name']}: exception year "
+                           f"{d.year} outside form range, clamped to {clamped}")
+        payload["start_year"]  = str(clamped)
         payload["start_month"] = f"{d.month:02d}"
         payload["start_day"]   = f"{d.day:02d}"
-        payload["end_year"]    = str(d.year)
+        payload["end_year"]    = str(clamped)
         payload["end_month"]   = f"{d.month:02d}"
         payload["end_day"]     = f"{d.day:02d}"
         payload.pop("days_week", None)
@@ -266,6 +419,7 @@ def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
     try:
         r = s.post(post_url, data=payload, timeout=TIMEOUT, allow_redirects=True)
     except Exception as e:
+        last_error = f"Telico request failed: {e}"
         logger.error(f"save_time_period {data['name']}: exception {e}")
         return False
 
@@ -277,6 +431,7 @@ def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
         or "has been saved" in body_lc
         or "groups/edit" in final_url
     ):
+        last_error = ""
         logger.info(f"save_time_period {data['name']}: OK → {final_url}")
         return True
 
@@ -288,9 +443,10 @@ def save_time_period(group_id: int, period_id: str | None, data: dict) -> bool:
         or soup2.find(class_=re.compile(r"alert|danger", re.I))
     )
     if err_node:
-        logger.error(f"save_time_period {data['name']}: REJECTED — "
-                     f"{err_node.get_text(' ', strip=True)[:400]}")
+        last_error = err_node.get_text(" ", strip=True)[:400]
+        logger.error(f"save_time_period {data['name']}: REJECTED — {last_error}")
     else:
+        last_error = f"Telico rejected the save (status {r.status_code})"
         logger.error(f"save_time_period {data['name']}: rejected, "
                      f"url={final_url}, status={r.status_code}")
         try:

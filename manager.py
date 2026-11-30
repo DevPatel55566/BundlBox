@@ -2,7 +2,8 @@ import json
 import asyncio
 import time
 import logging
-from datetime import date as _date, timedelta
+from datetime import date as _date, datetime as _datetime, timedelta
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import connect
@@ -78,7 +79,7 @@ button { font-family:inherit; cursor:pointer; border:none; background:none; colo
 @media (max-width: 900px) { .hours-container { grid-template-columns: 1fr; } }
 .days-list { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
 .day-row { display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid #e5e7eb; }
-.day-row .day-name { font-weight: 600; font-size: 14px; width: 120px; display: flex; align-items: center; gap: 8px; }
+.day-row .day-name { font-weight: 600; font-size: 14px; width: 150px; display: flex; align-items: center; gap: 8px; }
 .day-row .time-inputs { display: flex; align-items: center; gap: 12px; }
 .day-row input[type="time"] { padding: 8px; width: 110px; background:#ffffff; border: 1px solid #d1d5db; color:#111827; border-radius: 4px; }
 .exceptions-list { margin-top: 20px; background:#ffffff; border: 1px solid #e5e7eb; border-radius: 8px; }
@@ -169,39 +170,45 @@ MANAGER_BODY = """
         <div>
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div>
-                    <div style="font-size:18px; font-weight:700; color:#111827;">Weekly business hours</div>
-                    <div style="font-size:13px; color:#6b7280;">Set each day independently.</div>
+                    <div style="font-size:18px; font-weight:700; color:#111827;">Weekly hours</div>
+                    <div style="font-size:13px; color:#6b7280;">The regular week — the same days every time. To change one date, use the box below.</div>
                 </div>
-                <button class="btn-primary" onclick="saveWeek(this)">SAVE WEEK</button>
+                <button id="save-week-btn" class="btn-primary" onclick="saveWeek(this)" disabled>SAVE WEEK</button>
             </div>
             <div class="days-list" id="weekly-hours"></div>
+            <div id="schedule-sync-status" style="margin-top:12px; font-size:13px; font-weight:600;"></div>
+
+            <div style="margin-top:24px; background:#f9fafb; padding:20px; border-radius:8px; border:1px solid #e5e7eb;">
+                <div style="font-size:16px; font-weight:700; color:#111827;">Change one date</div>
+                <div style="font-size:13px; color:#6b7280; margin-bottom:12px;">Pick a date and set the hours for that date only. The regular week stays the same.</div>
+                <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+                    <div style="display:flex; flex-direction:column;">
+                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">DATE</label>
+                        <input type="date" id="one_date" onchange="prefillOneDate()">
+                    </div>
+                    <div style="display:flex; flex-direction:column; justify-content:flex-end; padding-bottom:6px;">
+                        <label style="font-size:13px; color:#111827; display:flex; align-items:center; gap:6px;"><input type="checkbox" id="one_open" checked> Open</label>
+                    </div>
+                    <div style="display:flex; flex-direction:column;">
+                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">OPEN AT</label>
+                        <input type="time" id="one_start" value="09:00">
+                    </div>
+                    <div style="display:flex; flex-direction:column;">
+                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">CLOSE AT</label>
+                        <input type="time" id="one_end" value="17:00">
+                    </div>
+                    <div style="flex:1; display:flex; flex-direction:column; min-width:160px;">
+                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">NAME (OPTIONAL)</label>
+                        <input type="text" id="one_name" placeholder="e.g. Labour Day" style="width:100%;">
+                    </div>
+                </div>
+                <div id="one_summary" style="font-size:13px; color:#6b7280; margin-top:10px;"></div>
+                <button id="save-one-date-btn" class="btn-primary" onclick="saveOneDate(this)" style="margin-top:12px;" disabled>SAVE THIS DATE</button>
+            </div>
         </div>
         <div>
-            <div style="font-size:18px; font-weight:700; color:#111827;">Add an exception</div>
-            <div style="font-size:13px; color:#6b7280; margin-bottom:16px;">One date at a time for easy weekly planning.</div>
-
-            <div style="display:flex; flex-direction:column; gap:12px; background:#f9fafb; padding:20px; border-radius:8px; border:1px solid #e5e7eb;">
-                <div style="display:flex; gap:12px;">
-                    <div style="flex:1; display:flex; flex-direction:column;">
-                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">TYPE</label>
-                        <select id="ex_type" style="width:100%;">
-                            <option value="closed">Holiday — closed all day</option>
-                            <option value="open">Open late</option>
-                        </select>
-                    </div>
-                    <div style="flex:1; display:flex; flex-direction:column;">
-                        <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">DATE</label>
-                        <input type="date" id="ex_date" style="width:100%;">
-                    </div>
-                </div>
-                <div style="display:flex; flex-direction:column;">
-                    <label style="font-size:11px; font-weight:700; color:#6b7280; margin-bottom:4px;">NAME</label>
-                    <input type="text" id="ex_name" placeholder="e.g. Labour Day" style="width:100%;">
-                </div>
-                <button class="btn-primary" onclick="addException(this)" style="margin-top:8px;">ADD EXCEPTION</button>
-            </div>
-
-            <div style="font-size:18px; font-weight:700; color:#111827; margin-top:30px;">Scheduled exceptions</div>
+            <div style="font-size:18px; font-weight:700; color:#111827;">Scheduled exceptions</div>
+            <div style="font-size:13px; color:#6b7280; margin-bottom:16px;">Dates that are different from the regular week.</div>
             <div class="exceptions-list" id="exceptions-list"></div>
         </div>
     </div>
@@ -293,6 +300,27 @@ MANAGER_BODY = """
 MANAGER_SCRIPT = r"""
 let chartVolume, chartTalk, chartAttempts, chartOutbound;
 let currentMetrics = [];
+
+// The 5s snapshot poll re-renders the weekly-hours form from server state.
+// Without this flag it wipes a ticked checkbox before SAVE WEEK is clicked,
+// so the save posts the old (closed) values and Saturday never opens.
+let hoursDirty = false;
+document.getElementById('weekly-hours')?.addEventListener('input', () => { hoursDirty = true; });
+document.getElementById('weekly-hours')?.addEventListener('change', () => { hoursDirty = true; });
+
+// A fresh Vercel instance first serves the untouched default schedule
+// (Saturday closed, Friday 15:00), not the real hours — the real hours
+// arrive from Telico about a minute later. Until they have arrived, the
+// form must not be saved: a save in that window stores the defaults and
+// Telico drops the Saturday period. A schedule counts as real once it
+// carries a sync status, a save stamp, or a Telico rebuild stamp.
+let scheduleReady = false;
+function scheduleIsReal(s) {
+    return !!(s && (s.sync_status || s.user_saved || s.from_telico_at));
+}
+
+// The single-date form is set up with the one-date code below (default date,
+// pre-fill from the hours that apply, and its summary).
 
 async function api(path, body) {
   const r = await fetch(path, { method: 'POST', credentials: 'include', headers: {'Content-Type':'application/json'}, body: body?JSON.stringify(body):undefined });
@@ -408,6 +436,7 @@ window.massQueue = async (queues, on) => { await api('/api/queues/mass', {queues
 window.simulateBreak = async (agentId) => { const r = await fetch(`/api/debug/telico/simulate-break?agent_id=${agentId}`, {method: 'POST', credentials: 'include'}).then(x=>x.json()); if(r.ok) showToast('Simulating break...', 'ok'); };
 
 window.saveWeek = async (btn) => {
+    if (!scheduleReady) { showToast('Hours are still loading from Telico — wait a moment and try again.', 'error'); return; }
     if (btn) { btn.disabled = true; btn.textContent = 'SAVING...'; }
     try {
         const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -424,39 +453,15 @@ window.saveWeek = async (btn) => {
         }
         const data = { ...(state.schedule || {}), hours: newHours };
         const r = await api('/api/settings/schedule', { data });
-        if (r && r.ok) showToast('Business hours saved — pushing to Telico…', 'ok');
+        if (r && r.ok) { showToast('Business hours saved — pushing to Telico…', 'ok'); hoursDirty = false; }
         else           showToast(r?.reason || 'Save failed', 'error');
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'SAVE WEEK'; }
     }
 };
 
-window.addException = async (btn) => {
-    if (btn) { btn.disabled = true; btn.textContent = 'ADDING...'; }
-    try {
-        const type = document.getElementById('ex_type').value;
-        const date = document.getElementById('ex_date').value;
-        const name = document.getElementById('ex_name').value.trim();
-        if (!date || !name) { showToast('Enter date and name', 'error'); return; }
-
-        const start = type === 'closed' ? '00:00' : '18:00';
-        const end   = '23:59';
-        const newEx = { type, date, name, start, end };
-        const exs = [...((state.schedule?.exceptions) || []), newEx];
-        const data = { ...(state.schedule || {}), exceptions: exs };
-        const r = await api('/api/settings/schedule', { data });
-        if (r && r.ok) {
-            showToast(`Exception "${name}" added — pushing to Telico…`, 'ok');
-            document.getElementById('ex_name').value = '';
-        } else {
-            showToast(r?.reason || 'Save failed', 'error');
-        }
-    } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'ADD EXCEPTION'; }
-    }
-};
-
 window.removeException = async (btn, idx) => {
+    if (!scheduleReady) { showToast('Hours are still loading from Telico — wait a moment and try again.', 'error'); return; }
     if (btn) { btn.disabled = true; }
     try {
         const exs = [...((state.schedule?.exceptions) || [])];
@@ -469,6 +474,131 @@ window.removeException = async (btn, idx) => {
         if (btn) { btn.disabled = false; }
     }
 };
+
+// --- Change one date (a single date-specific override) ---
+// One table of regular weekday rows, plus one date picker below it. Picking a
+// date pre-fills the hours that already apply that day (the regular hours for
+// that weekday, or an existing exception). Saving stores only that date as a
+// date exception, which the existing Telico push already sends as a one-off
+// period. The regular week is never touched by this.
+const WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+let oneDateDirty = false; // true once the user has edited the single-date form
+
+function _oneEffective(dateISO){
+    const hours = (state.schedule && state.schedule.hours) || {};
+    const exs = (state.schedule && state.schedule.exceptions) || [];
+    const dt = new Date(dateISO + 'T12:00:00');
+    const wd = WEEK_DAYS[(dt.getDay() + 6) % 7];
+    const rec = hours[wd] || { open: false, start: '09:00', end: '17:00' };
+    const ex = exs.find(e => e.date === dateISO);
+    if (ex) return { open: ex.type !== 'closed', start: ex.start || rec.start, end: ex.end || rec.end, name: ex.name || '', regular: rec };
+    return { open: !!rec.open, start: rec.start, end: rec.end, name: '', regular: rec };
+}
+
+window.prefillOneDate = () => {
+    const dateEl = document.getElementById('one_date');
+    if (!dateEl || !dateEl.value) return;
+    const eff = _oneEffective(dateEl.value);
+    document.getElementById('one_open').checked = eff.open;
+    document.getElementById('one_start').value = eff.start;
+    document.getElementById('one_end').value = eff.end;
+    // Show the saved name only when it is a real name, not the auto-generated one.
+    const nameEl = document.getElementById('one_name');
+    nameEl.value = (eff.name && eff.name !== dateEl.value + ' hours' && eff.name !== dateEl.value + ' closed') ? eff.name : '';
+    oneDateDirty = false;
+    updateOneDateSummary();
+};
+
+// True when the edited hours sit entirely inside the regular hours for that
+// day: a one-off period can only add hours, so such a change would do nothing.
+function _oneIsSubset(open, start, end, rec){
+    return open && !!rec.open && start >= rec.start && end <= rec.end && (start !== rec.start || end !== rec.end);
+}
+
+window.updateOneDateSummary = () => {
+    const el = document.getElementById('one_summary');
+    if (!el) return;
+    const dateEl = document.getElementById('one_date');
+    if (!dateEl || !dateEl.value) { el.textContent = ''; return; }
+    const open = document.getElementById('one_open').checked;
+    const start = document.getElementById('one_start').value;
+    const end = document.getElementById('one_end').value;
+    document.getElementById('one_start').disabled = !open;
+    document.getElementById('one_end').disabled = !open;
+    const eff = _oneEffective(dateEl.value);
+    const rec = eff.regular;
+    let text;
+    if (open === eff.open && start === eff.start && end === eff.end) {
+        text = 'No change for ' + dateEl.value + ' — it already ' + (eff.open ? 'opens ' + eff.start + '–' + eff.end : 'is closed') + '.';
+    } else if (!open) {
+        text = dateEl.value + ' will be closed all day' + (rec.open ? ' (regular: open ' + rec.start + '–' + rec.end + ')' : '') + '.';
+    } else {
+        text = dateEl.value + ' will open ' + start + '–' + end + (rec.open ? ' (regular: ' + rec.start + '–' + rec.end + ')' : ' (regular: closed)') + '.';
+    }
+    if (open && _oneIsSubset(open, start, end, rec)) text += ' Note: those hours sit inside the regular ' + rec.start + '–' + rec.end + ' — the regular hours will still apply, so it will not be saved.';
+    el.textContent = text;
+};
+
+window.saveOneDate = async (btn) => {
+    if (!scheduleReady) { showToast('Hours are still loading from Telico — wait a moment and try again.', 'error'); return; }
+    const dateEl = document.getElementById('one_date');
+    if (!dateEl || !dateEl.value) { showToast('Pick a date first', 'error'); return; }
+    const date = dateEl.value;
+    const open = document.getElementById('one_open').checked;
+    const start = document.getElementById('one_start').value;
+    const end = document.getElementById('one_end').value;
+    const name = (document.getElementById('one_name').value || '').trim();
+    if (open && start >= end) { showToast(date + ': end time must be after start time', 'error'); return; }
+    const eff = _oneEffective(date);
+    const rec = eff.regular;
+    // Nothing different from what already applies that day: nothing to store.
+    if (open === eff.open && start === eff.start && end === eff.end) {
+        showToast('Nothing changed for ' + date, 'ok'); return;
+    }
+    // Inside the regular hours: a one-off period would change nothing, so skip it.
+    if (_oneIsSubset(open, start, end, rec)) {
+        showToast('Nothing saved — those hours sit inside the regular ' + rec.start + '–' + rec.end + ', so the regular hours still apply', 'error'); return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'SAVING...'; }
+    try {
+        let exs = [...((state.schedule && state.schedule.exceptions) || [])];
+        exs = exs.filter(e => e.date !== date);
+        // Back to the regular hours: the override is removed, nothing new is
+        // stored. A closed day whose regular hours are also closed is back
+        // to regular whatever the time fields still hold, so it is not
+        // stored as a closed exception.
+        const backToRegular = (!open && !rec.open) || (open === !!rec.open && start === rec.start && end === rec.end);
+        if (!backToRegular) {
+            if (!open) exs.push({ type: 'closed', date, name: name || date + ' closed', start: '00:00', end: '23:59' });
+            else exs.push({ type: 'open', date, name: name || date + ' hours', start, end });
+        }
+        const data = { ...(state.schedule || {}), exceptions: exs };
+        const r = await api('/api/settings/schedule', { data });
+        if (r && r.ok) {
+            showToast((open ? date + ' will open ' + start + '–' + end : date + ' will be closed') + ' — pushing to Telico…', 'ok');
+            oneDateDirty = false;
+            updateOneDateSummary();
+        } else {
+            showToast(r?.reason || 'Save failed', 'error');
+        }
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'SAVE THIS DATE'; }
+    }
+};
+
+// Default the date picker to today, fill it, and keep its summary live.
+(function(){
+    const el = document.getElementById('one_date');
+    if (el && !el.value) {
+        const n = new Date();
+        el.value = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+    }
+    prefillOneDate();
+})();
+['one_open', 'one_start', 'one_end', 'one_name'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => { oneDateDirty = true; updateOneDateSummary(); });
+    document.getElementById(id)?.addEventListener('change', () => { oneDateDirty = true; updateOneDateSummary(); });
+});
 
 function renderAgents(){
   const tb = document.getElementById('mgr-tbody');
@@ -503,10 +633,27 @@ function renderAgents(){
 
 function renderSchedule(){
   const wrap = document.getElementById('weekly-hours');
-  if (!wrap || !state.schedule || !state.schedule.hours) return;
+  if (!wrap || !state.schedule) return;
+  if (scheduleIsReal(state.schedule)) scheduleReady = true;
+
+  const saveWeekBtn = document.getElementById('save-week-btn');
+  const saveDateBtn = document.getElementById('save-one-date-btn');
+  // No hours yet (a fresh instance still holding the untouched default,
+  // which stores `week` not `hours`) is the same as not ready: show the
+  // loading note instead of a blank section, and keep the saves blocked.
+  if (!scheduleReady || !state.schedule.hours) {
+      wrap.innerHTML = '<div style="padding:12px; font-size:13px; color:#6b7280;">Loading hours from Telico… please wait before changing anything.</div>';
+      const stEl = document.getElementById('schedule-sync-status');
+      if (stEl) { stEl.textContent = 'Loading hours from Telico…'; stEl.style.color = '#6b7280'; }
+      if (saveWeekBtn) saveWeekBtn.disabled = true;
+      if (saveDateBtn) saveDateBtn.disabled = true;
+      return;
+  }
+  if (saveWeekBtn && saveWeekBtn.textContent === 'SAVE WEEK') saveWeekBtn.disabled = false;
+  if (saveDateBtn && saveDateBtn.textContent === 'SAVE THIS DATE') saveDateBtn.disabled = false;
 
   const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-  wrap.innerHTML = days.map(d => {
+  if (!hoursDirty) wrap.innerHTML = days.map(d => {
       const h = state.schedule.hours[d] || { open: false, start: "09:00", end: "17:00" };
       return `
       <div class="day-row">
@@ -525,6 +672,14 @@ function renderSchedule(){
       `;
   }).join('');
 
+  const stEl = document.getElementById('schedule-sync-status');
+  if (stEl) {
+      const st = state.schedule.sync_status;
+      if (!st) { stEl.textContent = 'Not pushed to Telico yet — save the week to sync.'; stEl.style.color = '#6b7280'; }
+      else if (st.ok) { stEl.textContent = '✓ Synced to Telico — ' + st.at; stEl.style.color = '#15803d'; }
+      else { stEl.textContent = '⚠ Telico sync failed: ' + (st.detail || 'rejected'); stEl.style.color = '#b91c1c'; }
+  }
+
   const exWrap = document.getElementById('exceptions-list');
   if (exWrap) {
       const exs = state.schedule.exceptions || [];
@@ -538,6 +693,9 @@ function renderSchedule(){
           </div>
       `).join('');
   }
+
+  // Keep the single-date form filled from the hours that apply, until the user edits it.
+  if (!oneDateDirty && typeof prefillOneDate === 'function') prefillOneDate();
 }
 
 function calculateFrontendStats() {
@@ -958,6 +1116,9 @@ function fmtHMS(sec){{ sec = Math.max(0, Math.floor(Number(sec) || 0)); const h 
 function fmtHHMM(iso){{ if (!iso) return '--:--'; const d = new Date(iso); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }}
 function showToast(msg, kind=''){{ const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = msg; document.body.appendChild(el); setTimeout(() => el.remove(), 5000); }}
 (function connectWS(){{ const proto = location.protocol === 'https:' ? 'wss' : 'ws'; const ws = new WebSocket(proto+'://'+location.host+'/ws'); ws.onclose = () => {{ setTimeout(connectWS, 2000); }}; ws.onmessage = (e) => {{ const msg = JSON.parse(e.data); if (msg.type === 'snapshot') {{ state.agents = msg.data.agents; state.metrics = msg.data.metrics; state.telicoConfigured = !!msg.data.telicoConfigured; state.lastSync = msg.data.lastSync || null; state.schedule = msg.data.schedule || null; state.recentCalls = msg.data.recentCalls || []; state.lastUpdate = Date.now(); notify(); }} }}; }})();
+// Vercel: serverless cannot hold a WebSocket, so poll /api/snapshot too.
+setInterval(async () => {{ try {{ const r = await fetch('/api/snapshot', {{credentials:'include'}}); if (!r.ok) return; const d = await r.json(); state.agents = d.agents; state.metrics = d.metrics; state.telicoConfigured = !!d.telicoConfigured; state.lastSync = d.lastSync || null; state.schedule = d.schedule || null; state.recentCalls = d.recentCalls || []; state.lastUpdate = Date.now(); notify(); }} catch (e) {{}} }}, 5000);
+
 startClock();
 {MANAGER_SCRIPT}
 </script></body></html>"""
@@ -1042,12 +1203,37 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
     sess = get_session(request)
     if not sess or sess["role"] != "manager": raise HTTPException(403, "manager only")
 
+    # Mark the save as the manager's own, so a later Telico rebuild on a fresh
+    # instance never overwrites hours the manager set here.
+    body.data["user_saved"] = True
+    body.data["saved_at"] = time.time()
+    body.data.pop("from_telico_at", None)
     c = connect()
     c.execute("UPDATE schedule SET data=? WHERE id=1", (json.dumps(body.data),))
     c.commit()
 
+    async def _record_schedule_sync(failures: list):
+        # Persist the Telico push outcome on the schedule row so the Hours
+        # page can show whether the save actually reached Telico (a failed
+        # push used to be silent — the page said "saved" and nothing changed).
+        try:
+            c2 = connect()
+            row = c2.execute("SELECT data FROM schedule WHERE id=1").fetchone()
+            data2 = json.loads(row["data"]) if row else {}
+            data2["sync_status"] = {
+                "ok": not failures,
+                "at": _datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %I:%M %p"),
+                "detail": "; ".join(failures) if failures else "All periods pushed to Telico",
+            }
+            c2.execute("UPDATE schedule SET data=? WHERE id=1", (json.dumps(data2),))
+            c2.commit()
+            await hub.broadcast({"type": "snapshot", "data": snapshot_full()})
+        except Exception as e:
+            log.error(f"Could not record schedule sync status: {e}")
+
     async def _push_to_telico(data: dict):
         log.info("--- STARTING TELICO SCHEDULE SYNC ---")
+        failures: list = []
         try:
             groups = await asyncio.to_thread(telico_client.fetch_time_groups)
             
@@ -1075,6 +1261,25 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
                 exc_periods = await asyncio.to_thread(telico_client.fetch_time_periods, exc_group_id)
                 exc_period_map = {p["name"].lower(): p["id"] for p in exc_periods}
 
+            # Telico allows several periods with the same name. A save that
+            # could not see the existing periods once created a second full
+            # set of weekday periods; later saves only ever update one copy
+            # of each pair, so the extra copies stay forever. Drop the
+            # extras here, keeping the copy the name maps above point at
+            # (the last one listed), so a duplicate can never survive a save.
+            async def _dedupe_periods(periods, group_id, label):
+                seen = {}
+                for p in periods:
+                    seen.setdefault(p["name"].strip().lower(), []).append(p["id"])
+                for name_lc, ids in seen.items():
+                    for extra_id in ids[:-1]:
+                        log.info(f"Deleting duplicate period '{name_lc}' (id {extra_id}) from {label}")
+                        await asyncio.to_thread(telico_client.delete_time_period, extra_id, group_id)
+
+            await _dedupe_periods(biz_periods, int(biz_group_id), "Business Hours")
+            if exc_group_id:
+                await _dedupe_periods(exc_periods, exc_group_id, "Exceptions")
+
             log.info(f"Business periods: {list(biz_period_map.keys())}")
             log.info(f"Exception periods: {list(exc_period_map.keys())}")
 
@@ -1099,7 +1304,7 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
 
                 if day_data.get("open"):
                     log.info(f"Pushing {short_day}  {day_data['start']} → {day_data['end']}")
-                    await asyncio.to_thread(
+                    ok = await asyncio.to_thread(
                         telico_client.save_time_period,
                         int(biz_group_id), existing_id,
                         {
@@ -1110,11 +1315,15 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
                             "days_week": [mapping["dow"]],
                         },
                     )
+                    if not ok:
+                        failures.append(f"{short_day}: {telico_client.last_error or 'Telico rejected the save'}")
                 elif existing_id:
                     log.info(f"Deleting {short_day} (day closed)")
-                    await asyncio.to_thread(
+                    ok = await asyncio.to_thread(
                         telico_client.delete_time_period, existing_id, biz_group_id
                     )
+                    if not ok:
+                        failures.append(f"{short_day}: could not delete the old period in Telico")
 
             # ---- 2. EXCEPTIONS ----
             today = _date.today()
@@ -1144,7 +1353,7 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
                 if ex_type == "open":
                     existing_id = biz_period_map.get(name.lower())
                     log.info(f"Pushing open-late {name} on {date_str}")
-                    await asyncio.to_thread(
+                    ok = await asyncio.to_thread(
                         telico_client.save_time_period,
                         int(biz_group_id), existing_id,
                         {
@@ -1155,13 +1364,17 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
                             "date": date_str,
                         },
                     )
+                    if not ok:
+                        failures.append(f"{name}: {telico_client.last_error or 'Telico rejected the save'}")
 
                 elif ex_type == "closed" and exc_group_id:
                     existing_id = exc_period_map.get(name.lower())
-                    await asyncio.to_thread(
+                    ok = await asyncio.to_thread(
                         telico_exceptions.sync_closed_exception,
                         exc_group_id, name, date_str, existing_id
                     )
+                    if not ok:
+                        failures.append(f"{name}: {telico_client.last_error or 'Telico rejected the save'}")
 
             # ---- 3. RECONCILE ORPHANED PERIODS ----
             weekdays = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
@@ -1182,8 +1395,10 @@ async def api_save_schedule(body: ScheduleBody, request: Request):
                     await asyncio.to_thread(telico_client.delete_time_period, p["id"], exc_group_id)
 
             log.info("--- FINISHED TELICO SCHEDULE SYNC ---")
+            await _record_schedule_sync(failures)
         except Exception as e:
             log.error(f"FAILED to sync schedule to Telico: {e}", exc_info=True)
+            await _record_schedule_sync([f"Sync failed: {e}"])
 
     asyncio.create_task(_push_to_telico(body.data))
     await hub.broadcast({"type": "snapshot", "data": snapshot_full()})

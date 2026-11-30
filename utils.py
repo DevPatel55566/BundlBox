@@ -453,8 +453,13 @@
 #             await hub.broadcast({"type": "snapshot", "data": snapshot_full()})
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
+import logging
 import secrets
+import threading
 import time
 import os
 from datetime import datetime, timedelta
@@ -473,6 +478,7 @@ STATUSES = ["Login / Available", "Logout / Offline", "Admin / Wrap Up", "Break /
 # Break pauses the shift clock and sets break_notified - Admin / Wrap Up
 # and Outbound are still on-shift work time.
 QUEUE_PAUSED_STATUSES = {"Break / Lunch", "Admin / Wrap Up", "Outbound"}
+log = logging.getLogger("app")
 
 BREAK_LIMIT_SECONDS = 30 * 60
 ANSWER_WATCH_SECONDS = int(os.getenv("ANSWER_WATCH_SECONDS", "20"))
@@ -480,8 +486,16 @@ ANSWER_POLL_INTERVAL = float(os.getenv("ANSWER_POLL_INTERVAL", "0.25"))
 ANSWER_FALLBACK_ACK = os.getenv("ANSWER_FALLBACK_ACK", "0") == "1"
 CALL_ON_BREAK_EXPIRY = os.getenv("CALL_ON_BREAK_EXPIRY", "1") == "1"
 
-_sessions: dict[str, dict] = {}
 SESSION_TTL = 12 * 3600
+# Sessions must be stateless on Vercel: each serverless instance has its own
+# memory, so an in-memory session dict would randomly log users out.
+# Tokens are now HMAC-signed (role | agent_id | created). Set SESSION_SECRET
+# in Vercel env vars to a long random value; the default is only for local dev.
+_SESSION_SECRET = os.getenv("SESSION_SECRET", "bundlbox-dev-secret-change-me")
+
+
+def _session_sign(payload: str) -> str:
+    return hmac.new(_SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
 _pending_toggles: dict[tuple[int, str], float] = {}
 _last_sync: dict = {"at": None, "ok": False, "queues": {}, "phones": [], "recent_calls": []}
 
@@ -510,22 +524,27 @@ class MassBody(BaseModel): queues: list[str]; on: bool
 class ScheduleBody(BaseModel): data: dict
 
 def make_session(role, agent_id=None):
-    tok = secrets.token_urlsafe(32)
-    _sessions[tok] = {"role": role, "agent_id": agent_id, "created": time.time()}
-    return tok
+    payload = f"{role}|{agent_id or ''}|{int(time.time())}"
+    b64 = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    return f"{b64}.{_session_sign(payload)}"
 
 def get_session(request: Request):
     tok = request.cookies.get("cc_session")
     if not tok: return None
-    s = _sessions.get(tok)
-    if not s: return None
-    if time.time() - s["created"] > SESSION_TTL:
-        _sessions.pop(tok, None); return None
-    return s
+    try:
+        b64, sig = tok.rsplit(".", 1)
+        payload = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).decode()
+        if not hmac.compare_digest(sig, _session_sign(payload)): return None
+        role, agent_id_s, created_s = payload.split("|")
+        if time.time() - int(created_s) > SESSION_TTL: return None
+        return {"role": role, "agent_id": int(agent_id_s) if agent_id_s else None, "created": int(created_s)}
+    except Exception:
+        return None
 
 def drop_session(request: Request):
-    tok = request.cookies.get("cc_session")
-    if tok: _sessions.pop(tok, None)
+    # Stateless sessions: nothing server-side to drop; the cookie is cleared
+    # by the /logout handler.
+    return None
 
 def home_for_role(role):
     if role == "manager": return "/manager"
@@ -941,6 +960,109 @@ def _apply_telico_snapshot(snap):
         
     c.commit()
     _last_sync = {"at": now_iso(), "ok": True, "queues": queue_log, "phones": len(snap.get("phones", [])), "recent_calls": recent_calls}
+
+# --- Lazy Telico sync (Vercel) -------------------------------------------------
+# On Vercel the SQLite DB lives in /tmp and is wiped on every cold start /
+# redeploy, so a fresh instance has no agents and empty reports until the
+# daily cron sync runs. To keep the wallboard and reports working, any read
+# of live data first checks whether the DB is empty and, if Telico is
+# configured, runs one sync pass right then. Guarded so it runs at most
+# once every 5 minutes and concurrent requests never stampede Telico.
+_lazy_sync_lock = threading.Lock()
+_lazy_sync_last_attempt = 0.0
+
+
+def ensure_data_fresh():
+    """Sync once from Telico if the local DB is empty (fresh Vercel instance)."""
+    global _lazy_sync_last_attempt
+    if not telico_client.is_configured():
+        return
+    now = time.time()
+    if now - _lazy_sync_last_attempt < 300:
+        return
+    try:
+        c = connect()
+        n = c.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
+    except Exception:
+        return
+    if n:
+        return
+    if not _lazy_sync_lock.acquire(blocking=False):
+        return
+    try:
+        _lazy_sync_last_attempt = now
+        snap = telico_client.fetch_all()
+        _apply_telico_snapshot(snap)
+    except Exception:
+        log.exception("lazy Telico sync failed")
+    finally:
+        _lazy_sync_lock.release()
+
+_sched_sync_lock = threading.Lock()
+_sched_sync_last_attempt = 0.0
+
+def ensure_schedule_fresh():
+    """Rebuild the schedule from Telico when this instance's DB only has the
+    untouched default (fresh Vercel instance). Vercel's /tmp DB is per-instance,
+    so a save on one instance is invisible to the next; Telico is the shared
+    truth, so read the hours back from it instead of showing stale defaults.
+    A schedule the manager saved on THIS instance is never overwritten, and a
+    Telico rebuild is re-checked after 10 minutes so a save made elsewhere
+    still shows up."""
+    global _sched_sync_last_attempt
+    if not telico_client.is_configured():
+        return
+    now = time.time()
+    if now - _sched_sync_last_attempt < 120:
+        return
+    try:
+        c = connect()
+        row = c.execute("SELECT data FROM schedule WHERE id=1").fetchone()
+        data = json.loads(row["data"]) if row else {}
+    except Exception:
+        return
+    # A schedule the manager saved on THIS instance is the freshest truth
+    # for a short while (its push to Telico is still in flight or just
+    # finished). After that, Telico is the shared truth again: re-check it,
+    # so an instance that served an older save cannot keep serving stale
+    # hours forever while other instances moved on (that is how Saturday
+    # kept flip-flopping between loads on Nov 27).
+    if data.get("user_saved"):
+        try:
+            saved_at = float(data.get("saved_at") or 0)
+        except (TypeError, ValueError):
+            saved_at = 0
+        if now - saved_at < 300:
+            return
+    from_telico_at = data.get("from_telico_at")
+    try:
+        if from_telico_at and now - float(from_telico_at) < 120:
+            return
+    except (TypeError, ValueError):
+        pass
+    if not _sched_sync_lock.acquire(blocking=False):
+        return
+    try:
+        _sched_sync_last_attempt = now
+        sched = telico_client.fetch_schedule_from_telico()
+        if not sched:
+            return
+        sched["from_telico_at"] = now
+        # Show that the displayed hours match Telico; a failed push warning
+        # recorded on this instance is kept instead of being overwritten.
+        prev_sync = data.get("sync_status")
+        if prev_sync and not prev_sync.get("ok"):
+            sched["sync_status"] = prev_sync
+        else:
+            sched["sync_status"] = {"ok": True, "at": now_local().strftime("%b %d, %I:%M %p"),
+                                    "detail": "Hours loaded from Telico"}
+        c2 = connect()
+        c2.execute("UPDATE schedule SET data=? WHERE id=1", (json.dumps(sched),))
+        c2.commit()
+    except Exception:
+        log.exception("schedule refresh from Telico failed")
+    finally:
+        _sched_sync_lock.release()
 
 async def telico_sync_loop():
     while True:
