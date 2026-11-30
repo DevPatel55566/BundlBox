@@ -108,7 +108,7 @@ def page_help(request: Request):
     if not sess:
         return RedirectResponse("/login", status_code=303)
     role = str(sess.get("role") or "Account").title()
-    agent_link = '<a href="/agent">Agent View</a>' if sess.get("role") != "manager" else ""
+    agent_link = '<a href="/agent-view">Agent View</a>' if sess.get("role") == "manager" else '<a href="/agent">Agent View</a>'
     body = HELP_BODY.replace("__ROLE__", role).replace("__AGENT_LINK__", agent_link)
     return HTMLResponse(
         "<!doctype html><html><head><meta charset='utf-8'><title>Help - Bundl Box</title>"

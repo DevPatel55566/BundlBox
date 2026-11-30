@@ -297,6 +297,20 @@ MANAGER_BODY = """
 </div>
 """
 
+AGENT_VIEW_BODY = """
+<div>
+  <div class="section">
+    <div class="section-title" style="font-size:24px; font-weight:800; margin-bottom:20px;">Agents</div>
+    <div style="border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;">
+        <table class="agents-table" style="margin:0;">
+        <thead style="background:#f9fafb;"><tr><th>Agent</th><th>Ext</th><th>Login</th><th>Logout</th><th>Status</th><th>Status Since</th><th>Duration</th><th>French</th><th>English</th><th>Delivery</th><th>All queues</th></tr></thead>
+        <tbody id="mgr-tbody"></tbody>
+        </table>
+    </div>
+  </div>
+</div>
+"""
+
 MANAGER_SCRIPT = r"""
 let chartVolume, chartTalk, chartAttempts, chartOutbound;
 let currentMetrics = [];
@@ -1071,7 +1085,7 @@ def page_manager(request: Request):
     if not sess: return RedirectResponse("/login", status_code=302)
     if sess["role"] != "manager": return RedirectResponse(home_for_role(sess["role"]), status_code=302)
 
-    agent_link = '<a href="/agent">Agent View</a>' if sess.get("role") != "manager" else ""
+    agent_link = '<a href="/agent-view">Agent View</a>' if sess.get("role") == "manager" else '<a href="/agent">Agent View</a>'
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1104,6 +1118,64 @@ def page_manager(request: Request):
 </header>
 <main class="view">
 {MANAGER_BODY}
+</main>
+<script>
+const STATUSES = {json.dumps(STATUSES)}; const QUEUES = {json.dumps(QUEUES)};
+const STATUS_CLASS = {{ 'Login / Available':'st-available','Logout / Offline':'st-offline','Admin / Wrap Up':'st-admin','Break / Lunch':'st-break','Outbound':'st-outbound' }};
+const state = {{ agents: [], metrics: [], telicoConfigured: false, breakLimitSeconds: 1800, lastSync: null, lastUpdate: Date.now(), schedule: null, recentCalls: [] }};
+const listeners = [];
+function onUpdate(fn){{ listeners.push(fn); }}
+function notify(){{ for (const fn of listeners) fn(state); }}
+function startClock(){{ const t = document.getElementById('clock'); const d = document.getElementById('clock-date'); if (!t) return; const tick = () => {{ const n=new Date(); t.textContent=n.toLocaleTimeString('en-GB'); d.textContent=n.toLocaleDateString('en-GB',{{weekday:'long',day:'numeric',month:'short',year:'numeric'}}); }}; tick(); setInterval(tick,1000); }}
+function fmtHMS(sec){{ sec = Math.max(0, Math.floor(Number(sec) || 0)); const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60); const s = sec % 60; return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0'); }}
+function fmtHHMM(iso){{ if (!iso) return '--:--'; const d = new Date(iso); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }}
+function showToast(msg, kind=''){{ const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = msg; document.body.appendChild(el); setTimeout(() => el.remove(), 5000); }}
+(function connectWS(){{ const proto = location.protocol === 'https:' ? 'wss' : 'ws'; const ws = new WebSocket(proto+'://'+location.host+'/ws'); ws.onclose = () => {{ setTimeout(connectWS, 2000); }}; ws.onmessage = (e) => {{ const msg = JSON.parse(e.data); if (msg.type === 'snapshot') {{ state.agents = msg.data.agents; state.metrics = msg.data.metrics; state.telicoConfigured = !!msg.data.telicoConfigured; state.lastSync = msg.data.lastSync || null; state.schedule = msg.data.schedule || null; state.recentCalls = msg.data.recentCalls || []; state.lastUpdate = Date.now(); notify(); }} }}; }})();
+// Vercel: serverless cannot hold a WebSocket, so poll /api/snapshot too.
+setInterval(async () => {{ try {{ const r = await fetch('/api/snapshot', {{credentials:'include'}}); if (!r.ok) return; const d = await r.json(); state.agents = d.agents; state.metrics = d.metrics; state.telicoConfigured = !!d.telicoConfigured; state.lastSync = d.lastSync || null; state.schedule = d.schedule || null; state.recentCalls = d.recentCalls || []; state.lastUpdate = Date.now(); notify(); }} catch (e) {{}} }}, 5000);
+
+startClock();
+{MANAGER_SCRIPT}
+</script></body></html>"""
+
+@router.get("/agent-view", response_class=HTMLResponse)
+def page_agent_view(request: Request):
+    sess = get_session(request)
+    if not sess: return RedirectResponse("/login", status_code=302)
+    if sess["role"] != "manager": return RedirectResponse(home_for_role(sess["role"]), status_code=302)
+
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent View · Bundl Box</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>{MANAGER_CSS}</style>
+</head><body style="display:flex;flex-direction:column;min-height:100vh;">
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="brand"><div class="brand-logo">BB</div><div class="brand-title">Bundl Box</div></div>
+    <nav class="top-nav">
+      <a href="/wallboard">Wallboard</a>
+      <a href="/manager">Manager</a>
+      <a href="/agent-view" class="active">Agent View</a>
+      <a href="/call-history">Call History</a>
+      <a href="/sms">SMS</a>
+      <a href="/help">Help</a>
+    </nav>
+  </div>
+  <div style="display:flex; align-items:center; gap:20px;">
+    <select class="user-select" onchange="if(this.value)location.href=this.value">
+      <option>Manager</option>
+      <option value="/logout">Log out</option>
+    </select>
+    <div class="clock-block">
+      <div class="clock" id="clock">--:--:--</div>
+      <div class="clock-date" id="clock-date">—</div>
+    </div>
+  </div>
+</header>
+<main class="view">
+{AGENT_VIEW_BODY}
 </main>
 <script>
 const STATUSES = {json.dumps(STATUSES)}; const QUEUES = {json.dumps(QUEUES)};
